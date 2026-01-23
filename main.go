@@ -4,23 +4,21 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"log/slog"
+	"fmt"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"opencode-flat/client"
+	"opencode-flat/ui"
 )
 
 func main() {
-	// Set up structured logging
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
-		Level: slog.LevelInfo,
-	}))
-	slog.SetDefault(logger)
-
 	// Create context with cancellation for graceful shutdown
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -32,108 +30,189 @@ func main() {
 	// Create a new client connecting to opencode on 127.0.0.1:4096
 	c, err := client.NewClientWithResponses("http://127.0.0.1:4096")
 	if err != nil {
-		slog.Error("Failed to create client", "error", err)
+		fmt.Fprintf(os.Stderr, "Failed to create client: %v\n", err)
 		os.Exit(1)
 	}
 
 	// Get current working directory
 	cwd, err := os.Getwd()
 	if err != nil {
-		slog.Error("Failed to get current working directory", "error", err)
+		fmt.Fprintf(os.Stderr, "Failed to get current working directory: %v\n", err)
 		os.Exit(1)
 	}
 
+	// Create shared state
+	state := NewSharedState()
+
+	// Create event channel for TUI
+	events := make(chan map[string]any, 100)
+
 	var wg sync.WaitGroup
 
-	wg.Go(func() {
-		listSessions(ctx, c, cwd)
-	})
+	// Start session fetching
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		listSessions(ctx, c, cwd, state)
+	}()
 
-	wg.Go(func() {
-		subscribeToEvents(ctx, c)
-	})
+	// Start event subscription
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		subscribeToEvents(ctx, c, state, events)
+	}()
+
+	// Initialize and run Bubbletea
+	fmt.Println("OpenCode CLI Client")
+	fmt.Println("Connecting to OpenCode server...")
+
+	p := tea.NewProgram(ui.NewModel())
+
+	// Run in a goroutine so we can handle signals
+	go func() {
+		if _, err := p.Run(); err != nil {
+			fmt.Fprintf(os.Stderr, "Error running program: %v\n", err)
+			cancel()
+		}
+	}()
 
 	// Wait for shutdown signal
 	<-sigChan
-	slog.Info("Received shutdown signal, cancelling context...")
+	fmt.Println("\nReceived shutdown signal, exiting...")
 	cancel()
+	p.Quit()
 
 	// Wait for goroutines to finish
 	wg.Wait()
-	slog.Info("Shutdown complete")
 }
 
-func listSessions(ctx context.Context, c *client.ClientWithResponses, directory string) {
-	slog.Info("Listing existing sessions", "directory", directory)
-
+func listSessions(ctx context.Context, c *client.ClientWithResponses, directory string, state *SharedState) {
 	resp, err := c.SessionListWithResponse(ctx, &client.SessionListParams{
 		Directory: &directory,
 	})
 	if err != nil {
-		slog.Error("Failed to list sessions", "error", err)
+		fmt.Fprintf(os.Stderr, "Failed to list sessions: %v\n", err)
 		return
 	}
 
-	if resp.JSON200 == nil {
-		slog.Warn("No sessions returned")
+	if resp.JSON200 == nil || len(*resp.JSON200) == 0 {
+		fmt.Println("No sessions found for this directory")
 		return
 	}
 
-	slog.Info("Found sessions", "count", len(*resp.JSON200))
-	for i, session := range *resp.JSON200 {
-		slog.Info("Session", "index", i, "id", session.Id, "title", session.Title)
-	}
+	sessions := *resp.JSON200
+	fmt.Printf("Found %d session(s)\n", len(sessions))
+
+	// Sort by Time.Updated descending (most recent first)
+	sort.Slice(sessions, func(i, j int) bool {
+		return sessions[i].Time.Updated > sessions[j].Time.Updated
+	})
+
+	// Select the most recently updated session
+	activeSession := sessions[0]
+	state.SetActiveSession(&activeSession)
 }
 
-func subscribeToEvents(ctx context.Context, c *client.ClientWithResponses) {
-	slog.Info("Subscribing to events")
+func subscribeToEvents(ctx context.Context, c *client.ClientWithResponses, state *SharedState, events chan<- map[string]any) {
+	// Wait for session to be ready
+	if err := state.WaitForReady(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to wait for session: %v\n", err)
+		return
+	}
 
 	resp, err := c.EventSubscribe(ctx, nil)
 	if err != nil {
-		slog.Error("Failed to subscribe to events", "error", err)
+		fmt.Fprintf(os.Stderr, "Failed to subscribe to events: %v\n", err)
 		return
 	}
 	defer resp.Body.Close()
-
-	slog.Info("Connected to event stream")
 
 	// Read events from the response stream
 	scanner := bufio.NewScanner(resp.Body)
 	for {
 		select {
 		case <-ctx.Done():
-			slog.Info("Event subscription cancelled")
 			return
 		default:
 			if !scanner.Scan() {
 				if err := scanner.Err(); err != nil {
-					slog.Error("Error reading events", "error", err)
+					fmt.Fprintf(os.Stderr, "Error reading events: %v\n", err)
 				}
 				return
 			}
 			line := scanner.Text()
-			parseAndPrintEvent(line)
+			if event := parseEvent(line); event != nil {
+				// Filter events by active session
+				if shouldProcessEvent(event, state) {
+					select {
+					case events <- event:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}
 		}
 	}
 }
 
-func parseAndPrintEvent(line string) {
+func parseEvent(line string) map[string]any {
 	// SSE format: data: <json>
 	if !strings.HasPrefix(line, "data: ") {
-		return
+		return nil
 	}
 
 	jsonData := strings.TrimPrefix(line, "data: ")
 	if jsonData == "" {
-		return
+		return nil
 	}
 
-	var globalEvent map[string]any
-	if err := json.Unmarshal([]byte(jsonData), &globalEvent); err != nil {
-		slog.Error("Failed to parse event", "error", err, "raw", jsonData)
-		return
+	var event map[string]any
+	if err := json.Unmarshal([]byte(jsonData), &event); err != nil {
+		return nil
 	}
 
-	// Log the parsed event
-	slog.Info("Received event", "value", globalEvent)
+	return event
+}
+
+func shouldProcessEvent(event map[string]any, state *SharedState) bool {
+	eventType, ok := event["type"].(string)
+	if !ok {
+		return false
+	}
+
+	properties, ok := event["properties"].(map[string]any)
+	if !ok {
+		// Events without properties are session-less, process them
+		return true
+	}
+
+	// Check for sessionID in properties
+	if sessionID, ok := properties["sessionID"].(string); ok {
+		return state.IsActiveSession(sessionID)
+	}
+
+	// Check for session info (for session.created, session.updated, session.deleted)
+	if info, ok := properties["info"].(map[string]any); ok {
+		if sessionID, ok := info["id"].(string); ok {
+			return state.IsActiveSession(sessionID)
+		}
+	}
+
+	// Session-less events (TUI events, VCS events, etc.)
+	sessionlessEvents := map[string]bool{
+		"tui.command.execute": true,
+		"tui.prompt.append":   true,
+		"tui.toast.show":      true,
+		"tui.session.select":  true,
+		"vcs.branch.updated":  true,
+		"project.updated":     true,
+	}
+
+	if sessionlessEvents[eventType] {
+		return true
+	}
+
+	// For unknown events without sessionID, don't filter
+	return false
 }
