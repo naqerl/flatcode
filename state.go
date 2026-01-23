@@ -11,8 +11,10 @@ import (
 type SharedState struct {
 	mu            sync.RWMutex
 	activeSession *client.Session
-	ready         chan struct{} // closed when session is selected
+	ready         chan struct{} // closed when session is ready
 	readyOnce     sync.Once
+	input         string   // current input buffer for prompt
+	eventHistory  []string // history of event lines
 }
 
 // NewSharedState creates a new SharedState instance
@@ -60,4 +62,39 @@ func (s *SharedState) IsActiveSession(sessionID string) bool {
 		return false
 	}
 	return s.activeSession.Id == sessionID
+}
+
+// SetInput sets the current input buffer
+func (s *SharedState) SetInput(text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.input = text
+}
+
+// GetInput gets the current input buffer
+func (s *SharedState) GetInput() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.input
+}
+
+// AddEventLine adds an event line to history
+func (s *SharedState) AddEventLine(line string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.eventHistory = append(s.eventHistory, line)
+}
+
+// GetEventHistory returns the event history
+func (s *SharedState) GetEventHistory() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.eventHistory
+}
+
+// GetEventCount returns the number of accumulated events
+func (s *SharedState) GetEventCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.eventHistory)
 }

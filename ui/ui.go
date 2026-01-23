@@ -13,18 +13,22 @@ import (
 const gap = "\n\n"
 
 type model struct {
-	viewport    viewport.Model
-	messages    []string
-	textarea    textarea.Model
-	senderStyle lipgloss.Style
-	err         error
+	viewport      viewport.Model
+	messages      []string
+	textarea      textarea.Model
+	senderStyle   lipgloss.Style
+	err           error
+	hidePrompt    bool
+	pendingEvents []map[string]any
 }
 
 type (
-	errMsg error
+	errMsg          error
+	ServerEventMsg  struct{ Event map[string]any }
+	ProgramReadyMsg struct{}
 )
 
-func NewModel() tea.Model {
+func NewModel(chan map[string]any) tea.Model {
 	ta := textarea.New()
 	ta.Placeholder = "Send a message..."
 	ta.Focus()
@@ -56,7 +60,7 @@ Type a message and press Enter to send.`)
 }
 
 func (m model) Init() tea.Cmd {
-	return textarea.Blink
+	return func() tea.Msg { return ProgramReadyMsg{} }
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -69,16 +73,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.viewport, vpCmd = m.viewport.Update(msg)
 
 	switch msg := msg.(type) {
-	case tea.WindowSizeMsg:
-		m.viewport.Width = msg.Width
-		m.textarea.SetWidth(msg.Width)
-		m.viewport.Height = msg.Height - m.textarea.Height() - lipgloss.Height(gap)
-
-		if len(m.messages) > 0 {
-			// Wrap content before setting it.
-			m.viewport.SetContent(lipgloss.NewStyle().Width(m.viewport.Width).Render(strings.Join(m.messages, "\n")))
-		}
-		m.viewport.GotoBottom()
 	case tea.KeyMsg:
 		switch msg.Type {
 		case tea.KeyCtrlC, tea.KeyEsc:
@@ -86,10 +80,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		case tea.KeyEnter:
 			m.messages = append(m.messages, m.senderStyle.Render("You: ")+m.textarea.Value())
-			m.viewport.SetContent(lipgloss.NewStyle().Width(m.viewport.Width).Render(strings.Join(m.messages, "\n")))
 			m.textarea.Reset()
-			m.viewport.GotoBottom()
+			m.refreshContent(m.viewport.Height)
 		}
+
+	case ServerEventMsg:
+		eventStr := fmt.Sprintf("Event: %v", msg.Event)
+		m.pendingEvents = append(m.pendingEvents, msg.Event)
+		m.messages = append(m.messages, eventStr)
+		m.refreshContent(m.viewport.Height)
+		return m, nil
 
 	// We handle errors just like any other message
 	case errMsg:
@@ -100,11 +100,34 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(tiCmd, vpCmd)
 }
 
+func (m *model) refreshContent(windowHeight int) {
+	content := strings.Join(m.messages, "\n")
+	maxViewportHeight := windowHeight - m.textarea.Height() - lipgloss.Height("\n")
+
+	rendered := lipgloss.NewStyle().Width(m.viewport.Width).Render(content)
+	lines := strings.Split(rendered, "\n")
+	contentHeight := len(lines)
+
+	if contentHeight < maxViewportHeight {
+		m.viewport.Height = contentHeight
+	} else {
+		m.viewport.Height = maxViewportHeight
+	}
+
+	if len(m.messages) > 0 {
+		m.viewport.SetContent(rendered)
+	}
+}
+
 func (m model) View() string {
+	var promptView string
+	if !m.hidePrompt {
+		promptView = m.textarea.View()
+	}
 	return fmt.Sprintf(
 		"%s%s%s",
 		m.viewport.View(),
 		gap,
-		m.textarea.View(),
+		promptView,
 	)
 }

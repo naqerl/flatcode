@@ -11,12 +11,37 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-
-	tea "github.com/charmbracelet/bubbletea"
+	"time"
 
 	"opencode-flat/client"
-	"opencode-flat/ui"
 )
+
+func moveToLineStart() {
+	fmt.Print("\r")
+}
+
+func clearLine() {
+	fmt.Print("\033[K")
+}
+
+func moveUpOneLine() {
+	fmt.Print("\033[A")
+}
+
+func clearPromptLine() {
+	moveToLineStart()
+	clearLine()
+}
+
+func moveUpLines(n int) {
+	for i := 0; i < n; i++ {
+		fmt.Print("\033[A")
+	}
+}
+
+func restorePromptLine(input string) {
+	fmt.Printf("Enter text: %s", input)
+}
 
 func main() {
 	// Create context with cancellation for graceful shutdown
@@ -50,38 +75,72 @@ func main() {
 	var wg sync.WaitGroup
 
 	// Start session fetching
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		listSessions(ctx, c, cwd, state)
-	}()
+	})
 
 	// Start event subscription
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		subscribeToEvents(ctx, c, state, events)
-	}()
+	})
 
-	// Initialize and run Bubbletea
 	fmt.Println("OpenCode CLI Client")
 	fmt.Println("Connecting to OpenCode server...")
 
-	p := tea.NewProgram(ui.NewModel())
-
-	// Run in a goroutine so we can handle signals
+	// Send server events to Bubbletea
 	go func() {
-		if _, err := p.Run(); err != nil {
-			fmt.Fprintf(os.Stderr, "Error running program: %v\n", err)
-			cancel()
+		for {
+			events <- map[string]any{
+				"test": time.Now(),
+			}
+			time.Sleep(3 * time.Second)
 		}
 	}()
 
-	// Wait for shutdown signal
+	promptLoop := make(chan string)
+	go func() {
+		reader := bufio.NewReader(os.Stdin)
+		fmt.Print("Enter text: ")
+		for {
+			r, _, err := reader.ReadRune()
+			if err != nil {
+				break
+			}
+			if r == '\n' {
+				fmt.Print("\n")
+				text := state.GetInput()
+				promptLoop <- text
+				state.SetInput("")
+				fmt.Print("Enter text: ")
+			} else {
+				currentInput := state.GetInput() + string(r)
+				state.SetInput(currentInput)
+				fmt.Print(string(r))
+			}
+		}
+	}()
+
+	// Run in a goroutine so we can handle signals
+	go func() {
+		for {
+			select {
+			case evt := <-events:
+				currentInput := state.GetInput()
+				eventLine := fmt.Sprintf("Got event %v", evt)
+				state.AddEventLine(eventLine)
+				clearPromptLine()
+				fmt.Println(eventLine)
+				restorePromptLine(currentInput)
+			case prompt := <-promptLoop:
+				fmt.Println("Got prompt", prompt)
+			}
+		}
+	}()
+
+	// wait for shutdown signal
 	<-sigChan
 	fmt.Println("\nReceived shutdown signal, exiting...")
 	cancel()
-	p.Quit()
 
 	// Wait for goroutines to finish
 	wg.Wait()
@@ -144,12 +203,10 @@ func subscribeToEvents(ctx context.Context, c *client.ClientWithResponses, state
 			line := scanner.Text()
 			if event := parseEvent(line); event != nil {
 				// Filter events by active session
-				if shouldProcessEvent(event, state) {
-					select {
-					case events <- event:
-					case <-ctx.Done():
-						return
-					}
+				select {
+				case events <- event:
+				case <-ctx.Done():
+					return
 				}
 			}
 		}
