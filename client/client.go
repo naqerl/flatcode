@@ -7633,6 +7633,7 @@ type Client struct {
 	Client HttpRequestDoer
 
 	// A list of callbacks for modifying requests which are generated before sending over
+
 	// the network.
 	RequestEditors []RequestEditorFn
 }
