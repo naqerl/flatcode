@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"sort"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"opencode-flat/client"
+
+	"golang.org/x/term"
 )
 
 func moveToLineStart() {
@@ -24,23 +27,13 @@ func clearLine() {
 	fmt.Print("\033[K")
 }
 
-func moveUpOneLine() {
-	fmt.Print("\033[A")
-}
-
 func clearPromptLine() {
 	moveToLineStart()
 	clearLine()
 }
 
-func moveUpLines(n int) {
-	for i := 0; i < n; i++ {
-		fmt.Print("\033[A")
-	}
-}
-
 func restorePromptLine(input string) {
-	fmt.Printf("Enter text: %s", input)
+	fmt.Printf("\r\033[KEnter text: %s", input)
 }
 
 func main() {
@@ -87,6 +80,14 @@ func main() {
 	fmt.Println("OpenCode CLI Client")
 	fmt.Println("Connecting to OpenCode server...")
 
+	// Set terminal to raw mode for immediate character reading
+	oldState, err := term.MakeRaw(int(os.Stdin.Fd()))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to set terminal to raw mode: %v\n", err)
+		os.Exit(1)
+	}
+	defer term.Restore(int(os.Stdin.Fd()), oldState)
+
 	// Send server events to Bubbletea
 	go func() {
 		for {
@@ -97,31 +98,74 @@ func main() {
 		}
 	}()
 
-	promptLoop := make(chan string)
+	type inputAction struct {
+		actionType string // "submit", "char", "backspace", "ctrl-c", "ctrl-a", "ctrl-e", "ctrl-w", "ctrl-k", "ctrl-u", "alt-f", "alt-b", "left", "right"
+		char       rune
+	}
+
+	inputChan := make(chan inputAction)
+
+	// Input reader goroutine - only reads from stdin
 	go func() {
 		reader := bufio.NewReader(os.Stdin)
-		fmt.Print("Enter text: ")
 		for {
 			r, _, err := reader.ReadRune()
 			if err != nil {
 				break
 			}
-			if r == '\n' {
-				fmt.Print("\n")
-				text := state.GetInput()
-				promptLoop <- text
-				state.SetInput("")
-				fmt.Print("Enter text: ")
+			slog.Debug("Read character from stdin", "char", string(r), "code", int(r))
+
+			// Handle special control sequences
+			if r == '\r' || r == '\n' {
+				inputChan <- inputAction{actionType: "submit"}
+			} else if r == 127 || r == 8 { // backspace
+				inputChan <- inputAction{actionType: "backspace"}
+			} else if r == 3 { // Ctrl-C
+				inputChan <- inputAction{actionType: "ctrl-c"}
+			} else if r == 1 { // Ctrl-A (beginning of line)
+				inputChan <- inputAction{actionType: "ctrl-a"}
+			} else if r == 5 { // Ctrl-E (end of line)
+				inputChan <- inputAction{actionType: "ctrl-e"}
+			} else if r == 23 { // Ctrl-W (delete word backward)
+				inputChan <- inputAction{actionType: "ctrl-w"}
+			} else if r == 11 { // Ctrl-K (kill to end of line)
+				inputChan <- inputAction{actionType: "ctrl-k"}
+			} else if r == 21 { // Ctrl-U (kill entire line)
+				inputChan <- inputAction{actionType: "ctrl-u"}
+			} else if r == 27 { // ESC - potential Alt sequence or arrow keys
+				// Read next character to check for Alt+key or arrow keys
+				r2, _, err := reader.ReadRune()
+				if err == nil {
+					if r2 == 'f' { // Alt-F (forward word)
+						inputChan <- inputAction{actionType: "alt-f"}
+					} else if r2 == 'b' { // Alt-B (backward word)
+						inputChan <- inputAction{actionType: "alt-b"}
+					} else if r2 == '[' { // Arrow keys start with ESC [
+						r3, _, err := reader.ReadRune()
+						if err == nil {
+							if r3 == 'C' { // Right arrow
+								inputChan <- inputAction{actionType: "right"}
+							} else if r3 == 'D' { // Left arrow
+								inputChan <- inputAction{actionType: "left"}
+							} else {
+								slog.Debug("Unknown arrow sequence", "code", int(r3))
+							}
+						}
+					} else {
+						// Unknown escape sequence, ignore for now
+						slog.Debug("Unknown escape sequence", "first", int(r), "second", int(r2))
+					}
+				}
 			} else {
-				currentInput := state.GetInput() + string(r)
-				state.SetInput(currentInput)
-				fmt.Print(string(r))
+				inputChan <- inputAction{actionType: "char", char: r}
 			}
 		}
 	}()
 
-	// Run in a goroutine so we can handle signals
+	// Display coordinator goroutine - handles all terminal output
 	go func() {
+		cursorPos := 0
+		fmt.Print("Enter text: ")
 		for {
 			select {
 			case evt := <-events:
@@ -131,8 +175,139 @@ func main() {
 				clearPromptLine()
 				fmt.Println(eventLine)
 				restorePromptLine(currentInput)
-			case prompt := <-promptLoop:
-				fmt.Println("Got prompt", prompt)
+				// Restore cursor to its previous position
+				if cursorPos < len(currentInput) {
+					// Move cursor back from end to correct position
+					for i := len(currentInput); i > cursorPos; i-- {
+						fmt.Print("\b")
+					}
+				}
+			case action := <-inputChan:
+				currentInput := state.GetInput()
+				switch action.actionType {
+				case "submit":
+					slog.Debug("Submit action")
+					fmt.Print("\r\n")
+					fmt.Printf("Got prompt: %s\r\n", currentInput)
+					state.SetInput("")
+					cursorPos = 0
+					fmt.Print("Enter text: ")
+				case "backspace":
+					slog.Debug("Backspace action")
+					if cursorPos > 0 {
+						newInput := currentInput[:cursorPos-1] + currentInput[cursorPos:]
+						state.SetInput(newInput)
+						cursorPos--
+						clearPromptLine()
+						fmt.Print("Enter text: " + newInput)
+						// Move cursor back to position
+						for i := len(newInput); i > cursorPos; i-- {
+							fmt.Print("\b")
+						}
+					}
+				case "ctrl-c":
+					slog.Debug("Ctrl-C received, exiting")
+					fmt.Print("\r\n")
+					cancel()
+					return
+				case "left":
+					// Move cursor left (but not before position 0)
+					if cursorPos > 0 {
+						fmt.Print("\b")
+						cursorPos--
+					}
+				case "right":
+					// Move cursor right (but not past end of input)
+					if cursorPos < len(currentInput) {
+						fmt.Print(string(currentInput[cursorPos]))
+						cursorPos++
+					}
+				case "ctrl-a":
+					// Move cursor to beginning (position 0, not before prompt)
+					for i := 0; i < cursorPos; i++ {
+						fmt.Print("\b")
+					}
+					cursorPos = 0
+				case "ctrl-e":
+					// Move cursor to end
+					for i := cursorPos; i < len(currentInput); i++ {
+						fmt.Print(string(currentInput[i]))
+					}
+					cursorPos = len(currentInput)
+				case "ctrl-w":
+					// Delete word backward
+					if cursorPos > 0 {
+						// Find start of word
+						newPos := cursorPos - 1
+						for newPos > 0 && currentInput[newPos] == ' ' {
+							newPos--
+						}
+						for newPos > 0 && currentInput[newPos-1] != ' ' {
+							newPos--
+						}
+						newInput := currentInput[:newPos] + currentInput[cursorPos:]
+						state.SetInput(newInput)
+						cursorPos = newPos
+						clearPromptLine()
+						fmt.Print("Enter text: " + newInput)
+						for i := len(newInput); i > cursorPos; i-- {
+							fmt.Print("\b")
+						}
+					}
+				case "ctrl-k":
+					// Kill to end of line
+					newInput := currentInput[:cursorPos]
+					state.SetInput(newInput)
+					clearPromptLine()
+					fmt.Print("Enter text: " + newInput)
+				case "ctrl-u":
+					// Kill entire line
+					state.SetInput("")
+					cursorPos = 0
+					clearPromptLine()
+					fmt.Print("Enter text: ")
+				case "alt-f":
+					// Move forward one word
+					inputLen := len(currentInput)
+					if cursorPos < inputLen {
+						// Skip current word
+						for cursorPos < inputLen && currentInput[cursorPos] != ' ' {
+							fmt.Print(string(currentInput[cursorPos]))
+							cursorPos++
+						}
+						// Skip spaces
+						for cursorPos < inputLen && currentInput[cursorPos] == ' ' {
+							fmt.Print(string(currentInput[cursorPos]))
+							cursorPos++
+						}
+					}
+				case "alt-b":
+					// Move backward one word
+					if cursorPos > 0 {
+						// Skip spaces
+						for cursorPos > 0 && currentInput[cursorPos-1] == ' ' {
+							fmt.Print("\b")
+							cursorPos--
+						}
+						// Skip word
+						for cursorPos > 0 && currentInput[cursorPos-1] != ' ' {
+							fmt.Print("\b")
+							cursorPos--
+						}
+					}
+				case "char":
+					slog.Debug("Adding character to input", "char", string(action.char))
+					newInput := currentInput[:cursorPos] + string(action.char) + currentInput[cursorPos:]
+					state.SetInput(newInput)
+					slog.Debug("Current input buffer", "buffer", newInput)
+					// Print character and rest of line
+					fmt.Print(newInput[cursorPos:])
+					cursorPos++
+					// Move cursor back to position
+					for i := len(newInput); i > cursorPos; i-- {
+						fmt.Print("\b")
+					}
+				}
 			}
 		}
 	}()
