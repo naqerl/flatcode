@@ -16,16 +16,17 @@ import (
 
 	"opencode-flat/client"
 	"opencode-flat/config"
+	"opencode-flat/internal"
 
 	"golang.org/x/term"
 )
 
 func moveToLineStart() {
-	fmt.Print("\r")
+	fmt.Print(internal.AnsiMoveStart)
 }
 
 func clearLine() {
-	fmt.Print("\033[K")
+	fmt.Print(internal.AnsiClearLine)
 }
 
 func clearPromptLine() {
@@ -34,7 +35,7 @@ func clearPromptLine() {
 }
 
 func restorePromptLine(input string) {
-	fmt.Printf("\r\033[KEnter text: %s", input)
+	fmt.Printf("%s%s%s%s", internal.AnsiMoveStart, internal.AnsiClearLine, internal.PromptPrefix, input)
 }
 
 func main() {
@@ -86,8 +87,8 @@ func main() {
 		subscribeToEvents(ctx, c, state, events)
 	}()
 
-	fmt.Println("OpenCode CLI Client")
-	fmt.Println("Connecting to OpenCode server...")
+	fmt.Println(internal.AppTitle)
+	fmt.Println(internal.ConnectMsg)
 
 	// Set terminal to raw mode for immediate character reading
 	oldState, err := term.MakeRaw(int(os.Stdin.Fd()))
@@ -120,33 +121,33 @@ func main() {
 				slog.Debug("Read character from stdin", "char", string(r), "code", int(r))
 
 				// Handle special control sequences
-				if r == '\r' || r == '\n' {
+				if r == internal.CharReturn || r == internal.CharNewline {
 					select {
 					case inputChan <- inputAction{actionType: "submit"}:
 					case <-ctx.Done():
 						slog.Debug("Input reader shutting down on context cancel")
 						return
 					}
-				} else if r == 127 || r == 8 { // backspace
+				} else if r == internal.CharBackspace || r == internal.CharBackspace2 { // backspace
 					select {
 					case inputChan <- inputAction{char: 0}: // special marker for backspace
 					case <-ctx.Done():
 						slog.Debug("Input reader shutting down on context cancel")
 						return
 					}
-				} else if r == 3 { // Ctrl-C
+				} else if r == internal.CharCtrlC { // Ctrl-C
 					close(shutdownChan)
-				} else if r == 1 { // Ctrl-A (beginning of line)
+				} else if r == internal.CharCtrlA { // Ctrl-A (beginning of line)
 					inputChan <- inputAction{actionType: "ctrl-a"}
-				} else if r == 5 { // Ctrl-E (end of line)
+				} else if r == internal.CharCtrlE { // Ctrl-E (end of line)
 					inputChan <- inputAction{actionType: "ctrl-e"}
-				} else if r == 23 { // Ctrl-W (delete word backward)
+				} else if r == internal.CharCtrlW { // Ctrl-W (delete word backward)
 					inputChan <- inputAction{actionType: "ctrl-w"}
-				} else if r == 11 { // Ctrl-K (kill to end of line)
+				} else if r == internal.CharCtrlK { // Ctrl-K (kill to end of line)
 					inputChan <- inputAction{actionType: "ctrl-k"}
-				} else if r == 21 { // Ctrl-U (kill entire line)
+				} else if r == internal.CharCtrlU { // Ctrl-U (kill entire line)
 					inputChan <- inputAction{actionType: "ctrl-u"}
-				} else if r == 27 { // ESC - potential Alt sequence or arrow keys
+				} else if r == internal.CharEscape { // ESC - potential Alt sequence or arrow keys
 					// Read next character to check for Alt+key or arrow keys
 					r2, _, err := reader.ReadRune()
 					if err == nil {
@@ -180,7 +181,7 @@ func main() {
 	// Display coordinator goroutine - handles all terminal output
 	go func() {
 		cursorPos := 0
-		fmt.Print("Enter text: ")
+		fmt.Print(internal.PromptPrefix)
 		for {
 			select {
 			case <-ctx.Done():
@@ -193,18 +194,8 @@ func main() {
 
 				// Filter out noise events unless verbose mode is enabled
 				eventType, _ := evt["type"].(string)
-				noiseEvents := map[string]bool{
-					"message.part.updated": true,
-					"session.updated":      true,
-					"session.idle":         true,
-					"session.status":       true,
-					"server.connected":     true,
-					"server.heartbeat":     true,
-					"session.diff":         true, // handled separately below
-					"mock":                 true,
-				}
 
-				if !cfg.VerboseEvents && noiseEvents[eventType] {
+				if !cfg.VerboseEvents && internal.NoiseEvents[eventType] {
 					// Skip these events in non-verbose mode, but still process message.part.updated for buffering
 					if eventType == "message.part.updated" {
 						if props, ok := evt["properties"].(map[string]any); ok {
@@ -233,7 +224,7 @@ func main() {
 					// Show file changes
 					if props, ok := evt["properties"].(map[string]any); ok {
 						if diff, ok := props["diff"].([]interface{}); ok && len(diff) > 0 {
-							eventLine = fmt.Sprintf("📝 %d file(s) modified", len(diff))
+							eventLine = fmt.Sprintf("%s %d file(s) modified", internal.IconFile, len(diff))
 							if cfg.VerboseEvents {
 								for _, d := range diff {
 									if fileDiff, ok := d.(map[string]any); ok {
@@ -252,9 +243,9 @@ func main() {
 						permission := props["permission"]
 						if tool, ok := props["tool"].(map[string]any); ok {
 							callID := tool["callID"]
-							eventLine = fmt.Sprintf("🔧 Tool call: %s (call: %s)", permission, callID)
+							eventLine = fmt.Sprintf("%s Tool call: %s (call: %s)", internal.IconTool, permission, callID)
 						} else {
-							eventLine = fmt.Sprintf("🔐 Permission requested: %s", permission)
+							eventLine = fmt.Sprintf("%s Permission requested: %s", internal.IconPermission, permission)
 						}
 						if metadata, ok := props["metadata"].(map[string]any); ok {
 							if cfg.VerboseEvents {
@@ -267,7 +258,7 @@ func main() {
 					// Show permission replies
 					if props, ok := evt["properties"].(map[string]any); ok {
 						reply := props["reply"]
-						eventLine = fmt.Sprintf("✅ Permission: %s", reply)
+						eventLine = fmt.Sprintf("%s Permission: %s", internal.IconCheck, reply)
 					}
 				} else if evt["type"] == "message.updated" {
 					if props, ok := evt["properties"].(map[string]any); ok {
@@ -282,7 +273,7 @@ func main() {
 
 							if !isCompleted {
 								// Show thinking indicator for each reasoning block
-								eventLine = "🤔 thinking..."
+								eventLine = internal.IconThinking + " thinking..."
 							} else {
 								// Get buffered content for completed message
 								bufferedContent := state.GetMessageBuffer()
@@ -400,7 +391,7 @@ func main() {
 
 					state.SetInput("")
 					cursorPos = 0
-					fmt.Print("Enter text: ")
+					fmt.Print(internal.PromptPrefix)
 				case "backspace":
 					slog.Debug("Backspace action")
 					if cursorPos > 0 {
@@ -408,10 +399,10 @@ func main() {
 						state.SetInput(newInput)
 						cursorPos--
 						clearPromptLine()
-						fmt.Print("Enter text: " + newInput)
+						fmt.Print(internal.PromptPrefix + newInput)
 						// Move cursor back to position
 						for i := len(newInput); i > cursorPos; i-- {
-							fmt.Print("\b")
+							fmt.Print(internal.AnsiBackspace)
 						}
 					}
 				case "ctrl-c":
@@ -421,7 +412,7 @@ func main() {
 				case "left":
 					// Move cursor left (but not before position 0)
 					if cursorPos > 0 {
-						fmt.Print("\b")
+						fmt.Print(internal.AnsiBackspace)
 						cursorPos--
 					}
 				case "right":
@@ -433,7 +424,7 @@ func main() {
 				case "ctrl-a":
 					// Move cursor to beginning (position 0, not before prompt)
 					for i := 0; i < cursorPos; i++ {
-						fmt.Print("\b")
+						fmt.Print(internal.AnsiBackspace)
 					}
 					cursorPos = 0
 				case "ctrl-e":
@@ -457,9 +448,9 @@ func main() {
 						state.SetInput(newInput)
 						cursorPos = newPos
 						clearPromptLine()
-						fmt.Print("Enter text: " + newInput)
+						fmt.Print(internal.PromptPrefix + newInput)
 						for i := len(newInput); i > cursorPos; i-- {
-							fmt.Print("\b")
+							fmt.Print(internal.AnsiBackspace)
 						}
 					}
 				case "ctrl-k":
@@ -467,13 +458,13 @@ func main() {
 					newInput := currentInput[:cursorPos]
 					state.SetInput(newInput)
 					clearPromptLine()
-					fmt.Print("Enter text: " + newInput)
+					fmt.Print(internal.PromptPrefix + newInput)
 				case "ctrl-u":
 					// Kill entire line
 					state.SetInput("")
 					cursorPos = 0
 					clearPromptLine()
-					fmt.Print("Enter text: ")
+					fmt.Print(internal.PromptPrefix)
 				case "alt-f":
 					// Move forward one word
 					inputLen := len(currentInput)
@@ -494,12 +485,12 @@ func main() {
 					if cursorPos > 0 {
 						// Skip spaces
 						for cursorPos > 0 && currentInput[cursorPos-1] == ' ' {
-							fmt.Print("\b")
+							fmt.Print(internal.AnsiBackspace)
 							cursorPos--
 						}
 						// Skip word
 						for cursorPos > 0 && currentInput[cursorPos-1] != ' ' {
-							fmt.Print("\b")
+							fmt.Print(internal.AnsiBackspace)
 							cursorPos--
 						}
 					}
@@ -513,7 +504,7 @@ func main() {
 					cursorPos++
 					// Move cursor back to position
 					for i := len(newInput); i > cursorPos; i-- {
-						fmt.Print("\b")
+						fmt.Print(internal.AnsiBackspace)
 					}
 				}
 			}
@@ -525,15 +516,15 @@ func main() {
 	case <-sigChan:
 		// Restore terminal before printing
 		term.Restore(int(os.Stdin.Fd()), oldState)
-		fmt.Println("\nReceived shutdown signal, exiting...")
+		fmt.Println(internal.ShutdownMsg)
 	case <-shutdownChan:
 		// Restore terminal before printing
 		term.Restore(int(os.Stdin.Fd()), oldState)
-		fmt.Println("\nReceived Ctrl-C shutdown, exiting...")
+		fmt.Println(internal.CtrlCMsg)
 	case <-ctx.Done():
 		// Restore terminal before printing
 		term.Restore(int(os.Stdin.Fd()), oldState)
-		fmt.Println("\nContext cancelled, exiting...")
+		fmt.Println(internal.ContextMsg)
 	}
 	cancel()
 
