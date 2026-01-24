@@ -25,6 +25,9 @@ func Subscribe(ctx context.Context, c *client.ClientWithResponses, state *sessio
 
 	// Read events from the response stream
 	scanner := bufio.NewScanner(resp.Body)
+	// Increase buffer size to handle large AI responses (10MB max)
+	buf := make([]byte, 0, 64*1024)
+	scanner.Buffer(buf, 10*1024*1024)
 	for {
 		select {
 		case <-ctx.Done():
