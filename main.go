@@ -2,14 +2,12 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
-	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -17,6 +15,7 @@ import (
 	"opencode-flat/client"
 	"opencode-flat/config"
 	"opencode-flat/internal"
+	"opencode-flat/session"
 
 	"golang.org/x/term"
 )
@@ -66,7 +65,7 @@ func main() {
 	}
 
 	// Create shared state
-	state := NewSharedState()
+	state := session.NewSharedState()
 
 	// Create event channel for TUI
 	events := make(chan map[string]any, cfg.EventBufferSize)
@@ -77,7 +76,7 @@ func main() {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		listSessions(ctx, c, cwd, state, events)
+		session.ListAndSelectSession(ctx, c, cwd, state, events)
 	}()
 
 	// Start event subscription
@@ -349,35 +348,16 @@ func main() {
 					text := state.GetInput()
 
 					// Send message to OpenCode session
-					session := state.GetActiveSession()
-					if session != nil {
+					activeSession := state.GetActiveSession()
+					if activeSession != nil {
 						// Send message asynchronously (silently - response will come via events)
-						bodyData := map[string]interface{}{
-							"parts": []map[string]interface{}{
-								{"text": text, "type": "text"},
-							},
-						}
-						bodyJSON, err := json.Marshal(bodyData)
+						err := session.SendMessage(ctx, c, activeSession.Id, text, cwd)
 						if err != nil {
-							// Send error through events channel
 							events <- map[string]any{
 								"type": "error",
 								"properties": map[string]any{
-									"message": fmt.Sprintf("Error marshaling prompt body: %v", err),
+									"message": fmt.Sprintf("Error sending message: %v", err),
 								},
-							}
-						} else {
-							params := &client.SessionPromptAsyncParams{
-								Directory: &cwd,
-							}
-							_, err := c.SessionPromptAsyncWithBodyWithResponse(ctx, session.Id, params, "application/json", bytes.NewReader(bodyJSON))
-							if err != nil {
-								events <- map[string]any{
-									"type": "error",
-									"properties": map[string]any{
-										"message": fmt.Sprintf("Error sending message: %v", err),
-									},
-								}
 							}
 						}
 					} else {
@@ -532,49 +512,7 @@ func main() {
 	wg.Wait()
 }
 
-func listSessions(ctx context.Context, c *client.ClientWithResponses, directory string, state *SharedState, events chan<- map[string]any) {
-	resp, err := c.SessionListWithResponse(ctx, &client.SessionListParams{
-		Directory: &directory,
-	})
-	if err != nil {
-		events <- map[string]any{
-			"type": "error",
-			"properties": map[string]any{
-				"message": fmt.Sprintf("Failed to list sessions: %v", err),
-			},
-		}
-		return
-	}
-
-	if resp.JSON200 == nil || len(*resp.JSON200) == 0 {
-		events <- map[string]any{
-			"type": "info",
-			"properties": map[string]any{
-				"message": "No sessions found for this directory",
-			},
-		}
-		return
-	}
-
-	sessions := *resp.JSON200
-	events <- map[string]any{
-		"type": "info",
-		"properties": map[string]any{
-			"message": fmt.Sprintf("Found %d session(s)", len(sessions)),
-		},
-	}
-
-	// Sort by Time.Updated descending (most recent first)
-	sort.Slice(sessions, func(i, j int) bool {
-		return sessions[i].Time.Updated > sessions[j].Time.Updated
-	})
-
-	// Select the most recently updated session
-	activeSession := sessions[0]
-	state.SetActiveSession(&activeSession)
-}
-
-func subscribeToEvents(ctx context.Context, c *client.ClientWithResponses, state *SharedState, events chan<- map[string]any) {
+func subscribeToEvents(ctx context.Context, c *client.ClientWithResponses, state *session.SharedState, events chan<- map[string]any) {
 	// Wait for session to be ready
 	if err := state.WaitForReady(ctx); err != nil {
 		events <- map[string]any{
