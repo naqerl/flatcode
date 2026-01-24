@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -14,6 +13,7 @@ import (
 
 	"opencode-flat/client"
 	"opencode-flat/config"
+	"opencode-flat/events"
 	"opencode-flat/internal"
 	"opencode-flat/session"
 
@@ -68,7 +68,7 @@ func main() {
 	state := session.NewSharedState()
 
 	// Create event channel for TUI
-	events := make(chan map[string]any, cfg.EventBufferSize)
+	eventChan := make(chan map[string]any, cfg.EventBufferSize)
 
 	var wg sync.WaitGroup
 
@@ -76,14 +76,14 @@ func main() {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		session.ListAndSelectSession(ctx, c, cwd, state, events)
+		session.ListAndSelectSession(ctx, c, cwd, state, eventChan)
 	}()
 
 	// Start event subscription
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		subscribeToEvents(ctx, c, state, events)
+		events.Subscribe(ctx, c, state, eventChan)
 	}()
 
 	fmt.Println(internal.AppTitle)
@@ -186,138 +186,23 @@ func main() {
 			case <-ctx.Done():
 				slog.Debug("Display coordinator shutting down")
 				return
-			case evt := <-events:
+			case evt := <-eventChan:
 				currentInput := state.GetInput()
-
-				eventLine := fmt.Sprintf("Got event %s", evt["type"])
 
 				// Filter out noise events unless verbose mode is enabled
 				eventType, _ := evt["type"].(string)
 
 				if !cfg.VerboseEvents && internal.NoiseEvents[eventType] {
 					// Skip these events in non-verbose mode, but still process message.part.updated for buffering
-					if eventType == "message.part.updated" {
-						if props, ok := evt["properties"].(map[string]any); ok {
-							if part, ok := props["part"].(map[string]any); ok {
-								if messageID, ok := part["messageID"].(string); ok {
-									if delta, ok := props["delta"].(string); ok {
-										state.AppendMessageDelta(messageID, delta)
-									}
-								}
-							}
-						}
+					if eventType == events.TypeMessagePartUpdate {
+						events.HandleMessagePartUpdate(evt, state)
 					}
 					// Skip displaying
 					continue
 				}
 
-				// Handle different event types
-				if evt["type"] == "error" || evt["type"] == "info" {
-					// Handle error and info messages from goroutines
-					if props, ok := evt["properties"].(map[string]any); ok {
-						if msg, ok := props["message"].(string); ok {
-							eventLine = msg
-						}
-					}
-				} else if evt["type"] == "session.diff" {
-					// Show file changes
-					if props, ok := evt["properties"].(map[string]any); ok {
-						if diff, ok := props["diff"].([]interface{}); ok && len(diff) > 0 {
-							eventLine = fmt.Sprintf("%s %d file(s) modified", internal.IconFile, len(diff))
-							if cfg.VerboseEvents {
-								for _, d := range diff {
-									if fileDiff, ok := d.(map[string]any); ok {
-										file := fileDiff["file"]
-										additions := fileDiff["additions"]
-										deletions := fileDiff["deletions"]
-										eventLine += fmt.Sprintf("\n  %s (+%v -%v)", file, additions, deletions)
-									}
-								}
-							}
-						}
-					}
-				} else if evt["type"] == "permission.asked" {
-					// Show tool call requests
-					if props, ok := evt["properties"].(map[string]any); ok {
-						permission := props["permission"]
-						if tool, ok := props["tool"].(map[string]any); ok {
-							callID := tool["callID"]
-							eventLine = fmt.Sprintf("%s Tool call: %s (call: %s)", internal.IconTool, permission, callID)
-						} else {
-							eventLine = fmt.Sprintf("%s Permission requested: %s", internal.IconPermission, permission)
-						}
-						if metadata, ok := props["metadata"].(map[string]any); ok {
-							if cfg.VerboseEvents {
-								metaJSON, _ := json.MarshalIndent(metadata, "  ", "  ")
-								eventLine += "\n  " + string(metaJSON)
-							}
-						}
-					}
-				} else if evt["type"] == "permission.replied" {
-					// Show permission replies
-					if props, ok := evt["properties"].(map[string]any); ok {
-						reply := props["reply"]
-						eventLine = fmt.Sprintf("%s Permission: %s", internal.IconCheck, reply)
-					}
-				} else if evt["type"] == "message.updated" {
-					if props, ok := evt["properties"].(map[string]any); ok {
-						if info, ok := props["info"].(map[string]any); ok {
-							// Check if message is completed
-							var isCompleted bool
-							if timeData, ok := info["time"].(map[string]any); ok {
-								if completed, exists := timeData["completed"]; exists && completed != nil {
-									isCompleted = true
-								}
-							}
-
-							if !isCompleted {
-								// Show thinking indicator for each reasoning block
-								eventLine = internal.IconThinking + " thinking..."
-							} else {
-								// Get buffered content for completed message
-								bufferedContent := state.GetMessageBuffer()
-								// Extract final content from parts if available
-								if parts, ok := info["parts"].([]interface{}); ok {
-									var content strings.Builder
-									for _, part := range parts {
-										if partMap, ok := part.(map[string]interface{}); ok {
-											if text, ok := partMap["text"].(string); ok {
-												content.WriteString(text)
-											}
-										}
-									}
-									if content.Len() > 0 {
-										eventLine = content.String()
-									} else if bufferedContent != "" {
-										eventLine = bufferedContent
-									} else {
-										// Skip empty messages
-										continue
-									}
-								} else if bufferedContent != "" {
-									eventLine = bufferedContent
-								} else {
-									// Skip empty messages
-									continue
-								}
-								// Clear buffer after displaying
-								state.ClearMessageBuffer()
-							}
-						}
-					}
-				} else if evt["type"] == "message.part.updated" {
-					// Only shown in verbose mode - buffer streaming deltas
-					if props, ok := evt["properties"].(map[string]any); ok {
-						if part, ok := props["part"].(map[string]any); ok {
-							if messageID, ok := part["messageID"].(string); ok {
-								if delta, ok := props["delta"].(string); ok {
-									state.AppendMessageDelta(messageID, delta)
-									eventLine = "Message part: " + delta
-								}
-							}
-						}
-					}
-				}
+				// Format the event for display
+				eventLine := events.FormatForDisplay(evt, cfg.VerboseEvents, state)
 
 				if eventLine != "" {
 					// For multi-line messages, print each line properly
@@ -353,20 +238,10 @@ func main() {
 						// Send message asynchronously (silently - response will come via events)
 						err := session.SendMessage(ctx, c, activeSession.Id, text, cwd)
 						if err != nil {
-							events <- map[string]any{
-								"type": "error",
-								"properties": map[string]any{
-									"message": fmt.Sprintf("Error sending message: %v", err),
-								},
-							}
+							eventChan <- events.CreateErrorEvent("Error sending message", err)
 						}
 					} else {
-						events <- map[string]any{
-							"type": "error",
-							"properties": map[string]any{
-								"message": "No active session",
-							},
-						}
+						eventChan <- events.CreateInfoEvent("No active session")
 					}
 
 					state.SetInput("")
@@ -510,78 +385,4 @@ func main() {
 
 	// Wait for goroutines to finish
 	wg.Wait()
-}
-
-func subscribeToEvents(ctx context.Context, c *client.ClientWithResponses, state *session.SharedState, events chan<- map[string]any) {
-	// Wait for session to be ready
-	if err := state.WaitForReady(ctx); err != nil {
-		events <- map[string]any{
-			"type": "error",
-			"properties": map[string]any{
-				"message": fmt.Sprintf("Failed to wait for session: %v", err),
-			},
-		}
-		return
-	}
-
-	resp, err := c.EventSubscribe(ctx, nil)
-	if err != nil {
-		events <- map[string]any{
-			"type": "error",
-			"properties": map[string]any{
-				"message": fmt.Sprintf("Failed to subscribe to events: %v", err),
-			},
-		}
-		return
-	}
-	defer resp.Body.Close()
-
-	// Read events from the response stream
-	scanner := bufio.NewScanner(resp.Body)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		default:
-			if !scanner.Scan() {
-				if err := scanner.Err(); err != nil {
-					events <- map[string]any{
-						"type": "error",
-						"properties": map[string]any{
-							"message": fmt.Sprintf("Error reading events: %v", err),
-						},
-					}
-				}
-				return
-			}
-			line := scanner.Text()
-			if event := parseEvent(line); event != nil {
-				// Filter events by active session
-				select {
-				case events <- event:
-				case <-ctx.Done():
-					return
-				}
-			}
-		}
-	}
-}
-
-func parseEvent(line string) map[string]any {
-	// SSE format: data: <json>
-	if !strings.HasPrefix(line, "data: ") {
-		return nil
-	}
-
-	jsonData := strings.TrimPrefix(line, "data: ")
-	if jsonData == "" {
-		return nil
-	}
-
-	var event map[string]any
-	if err := json.Unmarshal([]byte(jsonData), &event); err != nil {
-		return nil
-	}
-
-	return event
 }
