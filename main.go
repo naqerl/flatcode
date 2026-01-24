@@ -72,14 +72,18 @@ func main() {
 	var wg sync.WaitGroup
 
 	// Start session fetching
-	wg.Go(func() {
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
 		listSessions(ctx, c, cwd, state, events)
-	})
+	}()
 
 	// Start event subscription
-	wg.Go(func() {
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
 		subscribeToEvents(ctx, c, state, events)
-	})
+	}()
 
 	fmt.Println("OpenCode CLI Client")
 	fmt.Println("Connecting to OpenCode server...")
