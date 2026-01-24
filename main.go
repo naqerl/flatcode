@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"opencode-flat/client"
+	"opencode-flat/config"
 
 	"golang.org/x/term"
 )
@@ -37,20 +38,20 @@ func restorePromptLine(input string) {
 }
 
 func main() {
+	// Load configuration from environment
+	cfg := config.LoadFromEnv()
+
 	// Create context with cancellation for graceful shutdown
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-
-	// Check for verbose mode from environment
-	verboseEvents := os.Getenv("VERBOSE_EVENTS") != ""
 
 	// Set up signal handling
 	sigChan := make(chan os.Signal, 1)
 	shutdownChan := make(chan struct{}, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 
-	// Create a new client connecting to opencode on 127.0.0.1:4096
-	c, err := client.NewClientWithResponses("http://127.0.0.1:4096")
+	// Create a new client connecting to opencode server
+	c, err := client.NewClientWithResponses(cfg.GetServerAddress())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to create client: %v\n", err)
 		os.Exit(1)
@@ -67,7 +68,7 @@ func main() {
 	state := NewSharedState()
 
 	// Create event channel for TUI
-	events := make(chan map[string]any, 100)
+	events := make(chan map[string]any, cfg.EventBufferSize)
 
 	var wg sync.WaitGroup
 
@@ -203,7 +204,7 @@ func main() {
 					"mock":                 true,
 				}
 
-				if !verboseEvents && noiseEvents[eventType] {
+				if !cfg.VerboseEvents && noiseEvents[eventType] {
 					// Skip these events in non-verbose mode, but still process message.part.updated for buffering
 					if eventType == "message.part.updated" {
 						if props, ok := evt["properties"].(map[string]any); ok {
@@ -233,7 +234,7 @@ func main() {
 					if props, ok := evt["properties"].(map[string]any); ok {
 						if diff, ok := props["diff"].([]interface{}); ok && len(diff) > 0 {
 							eventLine = fmt.Sprintf("📝 %d file(s) modified", len(diff))
-							if verboseEvents {
+							if cfg.VerboseEvents {
 								for _, d := range diff {
 									if fileDiff, ok := d.(map[string]any); ok {
 										file := fileDiff["file"]
@@ -256,7 +257,7 @@ func main() {
 							eventLine = fmt.Sprintf("🔐 Permission requested: %s", permission)
 						}
 						if metadata, ok := props["metadata"].(map[string]any); ok {
-							if verboseEvents {
+							if cfg.VerboseEvents {
 								metaJSON, _ := json.MarshalIndent(metadata, "  ", "  ")
 								eventLine += "\n  " + string(metaJSON)
 							}
