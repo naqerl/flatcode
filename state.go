@@ -15,6 +15,8 @@ type SharedState struct {
 	readyOnce     sync.Once
 	input         string   // current input buffer for prompt
 	eventHistory  []string // history of event lines
+	messageBuffer string   // buffer for accumulating message deltas
+	lastMessageID string   // track current message being streamed
 }
 
 // NewSharedState creates a new SharedState instance
@@ -97,4 +99,31 @@ func (s *SharedState) GetEventCount() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return len(s.eventHistory)
+}
+
+// AppendMessageDelta appends delta text to the message buffer for the given message ID
+func (s *SharedState) AppendMessageDelta(messageID, delta string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastMessageID != messageID {
+		// New message, reset buffer
+		s.lastMessageID = messageID
+		s.messageBuffer = ""
+	}
+	s.messageBuffer += delta
+}
+
+// GetMessageBuffer returns the current message buffer
+func (s *SharedState) GetMessageBuffer() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.messageBuffer
+}
+
+// ClearMessageBuffer clears the message buffer
+func (s *SharedState) ClearMessageBuffer() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.messageBuffer = ""
+	s.lastMessageID = ""
 }

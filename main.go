@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"time"
 
 	"opencode-flat/client"
 
@@ -41,6 +40,9 @@ func main() {
 	// Create context with cancellation for graceful shutdown
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+
+	// Check for verbose mode from environment
+	verboseEvents := os.Getenv("VERBOSE_EVENTS") != ""
 
 	// Set up signal handling
 	sigChan := make(chan os.Signal, 1)
@@ -71,7 +73,7 @@ func main() {
 
 	// Start session fetching
 	wg.Go(func() {
-		listSessions(ctx, c, cwd, state)
+		listSessions(ctx, c, cwd, state, events)
 	})
 
 	// Start event subscription
@@ -89,17 +91,6 @@ func main() {
 		os.Exit(1)
 	}
 	defer term.Restore(int(os.Stdin.Fd()), oldState)
-
-	// Send server events to Bubbletea
-	go func() {
-		for {
-			events <- map[string]any{
-				"properties": time.Now(),
-                                "type": "mock",
-			}
-			time.Sleep(3 * time.Second)
-		}
-	}()
 
 	type inputAction struct {
 		actionType string // "submit", "char", "backspace", "ctrl-c", "ctrl-a", "ctrl-e", "ctrl-w", "ctrl-k", "ctrl-u", "alt-f", "alt-b", "left", "right"
@@ -192,12 +183,160 @@ func main() {
 				return
 			case evt := <-events:
 				currentInput := state.GetInput()
-                                
+
 				eventLine := fmt.Sprintf("Got event %s", evt["type"])
-				state.AddEventLine(eventLine)
-				clearPromptLine()
-				fmt.Println(eventLine)
-				restorePromptLine(currentInput)
+
+				// Filter out noise events unless verbose mode is enabled
+				eventType, _ := evt["type"].(string)
+				noiseEvents := map[string]bool{
+					"message.part.updated": true,
+					"session.updated":      true,
+					"session.idle":         true,
+					"session.status":       true,
+					"server.connected":     true,
+					"server.heartbeat":     true,
+					"session.diff":         true, // handled separately below
+					"mock":                 true,
+				}
+
+				if !verboseEvents && noiseEvents[eventType] {
+					// Skip these events in non-verbose mode, but still process message.part.updated for buffering
+					if eventType == "message.part.updated" {
+						if props, ok := evt["properties"].(map[string]any); ok {
+							if part, ok := props["part"].(map[string]any); ok {
+								if messageID, ok := part["messageID"].(string); ok {
+									if delta, ok := props["delta"].(string); ok {
+										state.AppendMessageDelta(messageID, delta)
+									}
+								}
+							}
+						}
+					}
+					// Skip displaying
+					continue
+				}
+
+				// Handle different event types
+				if evt["type"] == "error" || evt["type"] == "info" {
+					// Handle error and info messages from goroutines
+					if props, ok := evt["properties"].(map[string]any); ok {
+						if msg, ok := props["message"].(string); ok {
+							eventLine = msg
+						}
+					}
+				} else if evt["type"] == "session.diff" {
+					// Show file changes
+					if props, ok := evt["properties"].(map[string]any); ok {
+						if diff, ok := props["diff"].([]interface{}); ok && len(diff) > 0 {
+							eventLine = fmt.Sprintf("📝 %d file(s) modified", len(diff))
+							if verboseEvents {
+								for _, d := range diff {
+									if fileDiff, ok := d.(map[string]any); ok {
+										file := fileDiff["file"]
+										additions := fileDiff["additions"]
+										deletions := fileDiff["deletions"]
+										eventLine += fmt.Sprintf("\n  %s (+%v -%v)", file, additions, deletions)
+									}
+								}
+							}
+						}
+					}
+				} else if evt["type"] == "permission.asked" {
+					// Show tool call requests
+					if props, ok := evt["properties"].(map[string]any); ok {
+						permission := props["permission"]
+						if tool, ok := props["tool"].(map[string]any); ok {
+							callID := tool["callID"]
+							eventLine = fmt.Sprintf("🔧 Tool call: %s (call: %s)", permission, callID)
+						} else {
+							eventLine = fmt.Sprintf("🔐 Permission requested: %s", permission)
+						}
+						if metadata, ok := props["metadata"].(map[string]any); ok {
+							if verboseEvents {
+								metaJSON, _ := json.MarshalIndent(metadata, "  ", "  ")
+								eventLine += "\n  " + string(metaJSON)
+							}
+						}
+					}
+				} else if evt["type"] == "permission.replied" {
+					// Show permission replies
+					if props, ok := evt["properties"].(map[string]any); ok {
+						reply := props["reply"]
+						eventLine = fmt.Sprintf("✅ Permission: %s", reply)
+					}
+				} else if evt["type"] == "message.updated" {
+					if props, ok := evt["properties"].(map[string]any); ok {
+						if info, ok := props["info"].(map[string]any); ok {
+							// Check if message is completed
+							var isCompleted bool
+							if timeData, ok := info["time"].(map[string]any); ok {
+								if completed, exists := timeData["completed"]; exists && completed != nil {
+									isCompleted = true
+								}
+							}
+
+							if !isCompleted {
+								// Show thinking indicator for each reasoning block
+								eventLine = "🤔 thinking..."
+							} else {
+								// Get buffered content for completed message
+								bufferedContent := state.GetMessageBuffer()
+								// Extract final content from parts if available
+								if parts, ok := info["parts"].([]interface{}); ok {
+									var content strings.Builder
+									for _, part := range parts {
+										if partMap, ok := part.(map[string]interface{}); ok {
+											if text, ok := partMap["text"].(string); ok {
+												content.WriteString(text)
+											}
+										}
+									}
+									if content.Len() > 0 {
+										eventLine = content.String()
+									} else if bufferedContent != "" {
+										eventLine = bufferedContent
+									} else {
+										// Skip empty messages
+										continue
+									}
+								} else if bufferedContent != "" {
+									eventLine = bufferedContent
+								} else {
+									// Skip empty messages
+									continue
+								}
+								// Clear buffer after displaying
+								state.ClearMessageBuffer()
+							}
+						}
+					}
+				} else if evt["type"] == "message.part.updated" {
+					// Only shown in verbose mode - buffer streaming deltas
+					if props, ok := evt["properties"].(map[string]any); ok {
+						if part, ok := props["part"].(map[string]any); ok {
+							if messageID, ok := part["messageID"].(string); ok {
+								if delta, ok := props["delta"].(string); ok {
+									state.AppendMessageDelta(messageID, delta)
+									eventLine = "Message part: " + delta
+								}
+							}
+						}
+					}
+				}
+
+				if eventLine != "" {
+					// For multi-line messages, print each line properly
+					lines := strings.Split(eventLine, "\n")
+					for _, line := range lines {
+						clearPromptLine()
+						fmt.Println(line)
+					}
+					restorePromptLine(currentInput)
+				} else {
+					// Skip displaying empty event lines (like buffered deltas)
+					clearPromptLine()
+					restorePromptLine(currentInput)
+				}
 				// Restore cursor to its previous position
 				if cursorPos < len(currentInput) {
 					// Move cursor back from end to correct position
@@ -216,9 +355,7 @@ func main() {
 					// Send message to OpenCode session
 					session := state.GetActiveSession()
 					if session != nil {
-						fmt.Printf("Sending to session %s: %s\r\n", session.Id, text)
-
-						// Construct prompt body manually as JSON
+						// Send message asynchronously (silently - response will come via events)
 						bodyData := map[string]interface{}{
 							"parts": []map[string]interface{}{
 								{"text": text, "type": "text"},
@@ -226,19 +363,34 @@ func main() {
 						}
 						bodyJSON, err := json.Marshal(bodyData)
 						if err != nil {
-							fmt.Fprintf(os.Stderr, "Error marshaling prompt body: %v\r\n", err)
+							// Send error through events channel
+							events <- map[string]any{
+								"type": "error",
+								"properties": map[string]any{
+									"message": fmt.Sprintf("Error marshaling prompt body: %v", err),
+								},
+							}
 						} else {
-							resp, err := c.SessionPromptWithBodyWithResponse(ctx, session.Id, nil, "application/json", bytes.NewReader(bodyJSON))
+							params := &client.SessionPromptAsyncParams{
+								Directory: &cwd,
+							}
+							_, err := c.SessionPromptAsyncWithBodyWithResponse(ctx, session.Id, params, "application/json", bytes.NewReader(bodyJSON))
 							if err != nil {
-								fmt.Fprintf(os.Stderr, "Error sending message: %v\r\n", err)
-							} else if resp.HTTPResponse != nil {
-								fmt.Printf("Message sent successfully (status: %d)\r\n", resp.HTTPResponse.StatusCode)
-							} else {
-								fmt.Printf("Message sent with unknown response\r\n")
+								events <- map[string]any{
+									"type": "error",
+									"properties": map[string]any{
+										"message": fmt.Sprintf("Error sending message: %v", err),
+									},
+								}
 							}
 						}
 					} else {
-						fmt.Printf("No active session\r\n")
+						events <- map[string]any{
+							"type": "error",
+							"properties": map[string]any{
+								"message": "No active session",
+							},
+						}
 					}
 
 					state.SetInput("")
@@ -366,10 +518,16 @@ func main() {
 	// wait for shutdown signal
 	select {
 	case <-sigChan:
+		// Restore terminal before printing
+		term.Restore(int(os.Stdin.Fd()), oldState)
 		fmt.Println("\nReceived shutdown signal, exiting...")
 	case <-shutdownChan:
+		// Restore terminal before printing
+		term.Restore(int(os.Stdin.Fd()), oldState)
 		fmt.Println("\nReceived Ctrl-C shutdown, exiting...")
 	case <-ctx.Done():
+		// Restore terminal before printing
+		term.Restore(int(os.Stdin.Fd()), oldState)
 		fmt.Println("\nContext cancelled, exiting...")
 	}
 	cancel()
@@ -378,22 +536,37 @@ func main() {
 	wg.Wait()
 }
 
-func listSessions(ctx context.Context, c *client.ClientWithResponses, directory string, state *SharedState) {
+func listSessions(ctx context.Context, c *client.ClientWithResponses, directory string, state *SharedState, events chan<- map[string]any) {
 	resp, err := c.SessionListWithResponse(ctx, &client.SessionListParams{
 		Directory: &directory,
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to list sessions: %v\n", err)
+		events <- map[string]any{
+			"type": "error",
+			"properties": map[string]any{
+				"message": fmt.Sprintf("Failed to list sessions: %v", err),
+			},
+		}
 		return
 	}
 
 	if resp.JSON200 == nil || len(*resp.JSON200) == 0 {
-		fmt.Println("No sessions found for this directory")
+		events <- map[string]any{
+			"type": "info",
+			"properties": map[string]any{
+				"message": "No sessions found for this directory",
+			},
+		}
 		return
 	}
 
 	sessions := *resp.JSON200
-	fmt.Printf("Found %d session(s)\n", len(sessions))
+	events <- map[string]any{
+		"type": "info",
+		"properties": map[string]any{
+			"message": fmt.Sprintf("Found %d session(s)", len(sessions)),
+		},
+	}
 
 	// Sort by Time.Updated descending (most recent first)
 	sort.Slice(sessions, func(i, j int) bool {
@@ -408,13 +581,23 @@ func listSessions(ctx context.Context, c *client.ClientWithResponses, directory 
 func subscribeToEvents(ctx context.Context, c *client.ClientWithResponses, state *SharedState, events chan<- map[string]any) {
 	// Wait for session to be ready
 	if err := state.WaitForReady(ctx); err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to wait for session: %v\n", err)
+		events <- map[string]any{
+			"type": "error",
+			"properties": map[string]any{
+				"message": fmt.Sprintf("Failed to wait for session: %v", err),
+			},
+		}
 		return
 	}
 
 	resp, err := c.EventSubscribe(ctx, nil)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to subscribe to events: %v\n", err)
+		events <- map[string]any{
+			"type": "error",
+			"properties": map[string]any{
+				"message": fmt.Sprintf("Failed to subscribe to events: %v", err),
+			},
+		}
 		return
 	}
 	defer resp.Body.Close()
@@ -428,7 +611,12 @@ func subscribeToEvents(ctx context.Context, c *client.ClientWithResponses, state
 		default:
 			if !scanner.Scan() {
 				if err := scanner.Err(); err != nil {
-					fmt.Fprintf(os.Stderr, "Error reading events: %v\n", err)
+					events <- map[string]any{
+						"type": "error",
+						"properties": map[string]any{
+							"message": fmt.Sprintf("Error reading events: %v", err),
+						},
+					}
 				}
 				return
 			}
