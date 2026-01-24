@@ -1,3 +1,14 @@
+// Package config provides environment-based configuration for the OpenCode CLI client.
+//
+// Configuration is loaded from environment variables with sensible defaults.
+// Use config.LoadFromEnv() to initialize configuration.
+//
+// Environment variables:
+//   - OPENCODE_SERVER_URL: Server base URL (default: http://127.0.0.1)
+//   - OPENCODE_SERVER_PORT: Server port (default: 4096)
+//   - OPENCODE_EVENT_BUFFER: Event channel buffer size (default: 100)
+//   - OPENCODE_VERBOSE_EVENTS: Show all events including noise (default: false)
+//   - OPENCODE_LOG_LEVEL: Logging level (default: info)
 package config
 
 import (

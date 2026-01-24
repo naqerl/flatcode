@@ -1,3 +1,7 @@
+// Package internal provides shared constants and internal utilities for the OpenCode CLI client.
+//
+// This package contains control character constants, ANSI escape sequences, UI strings,
+// and event filtering rules used throughout the application.
 package internal
 
 // Control characters

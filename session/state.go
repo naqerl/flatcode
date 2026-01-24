@@ -1,3 +1,8 @@
+// Package session provides session management and state coordination for the OpenCode CLI client.
+//
+// The SharedState type provides thread-safe access to the active OpenCode session,
+// input buffer, and message streaming state. It coordinates between the session fetcher,
+// event subscriber, and terminal display goroutines.
 package session
 
 import (

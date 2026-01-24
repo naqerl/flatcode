@@ -1,3 +1,7 @@
+// Package terminal provides terminal I/O handling for the OpenCode CLI client.
+//
+// This package manages raw terminal input, cursor movement, and display coordination.
+// It provides a Bash-like readline interface with keyboard shortcuts for text editing.
 package terminal
 
 import (

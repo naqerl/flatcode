@@ -1,6 +1,6 @@
 # OpenCode Flat CLI Client
 
-A Bubbletea-based CLI client for interacting with OpenCode.
+A terminal CLI client for interacting with OpenCode AI coding assistant.
 
 ## Features
 
@@ -12,7 +12,7 @@ A Bubbletea-based CLI client for interacting with OpenCode.
 ## Prerequisites
 
 - Go 1.25.5 or later
-- OpenCode server running on `http://127.0.0.1:4096`
+- OpenCode server running (default: `http://127.0.0.1:4096`)
 
 ## Building
 
@@ -33,7 +33,24 @@ go run .
 
 # Or run the compiled binary
 ./opencode-flat
+
+# With custom configuration
+export OPENCODE_SERVER_PORT=8080
+export OPENCODE_VERBOSE_EVENTS=true
+./opencode-flat
 ```
+
+## Configuration
+
+The CLI can be configured via environment variables:
+
+- `OPENCODE_SERVER_URL` - Server base URL (default: `http://127.0.0.1`)
+- `OPENCODE_SERVER_PORT` - Server port (default: `4096`)
+- `OPENCODE_EVENT_BUFFER` - Event channel buffer size (default: `100`)
+- `OPENCODE_VERBOSE_EVENTS` - Show all events including noise (default: `false`)
+- `OPENCODE_LOG_LEVEL` - Logging level (default: `info`)
+
+See `.env.example` for a template configuration file.
 
 ## Usage
 
@@ -45,62 +62,82 @@ go run .
 
 ## Architecture
 
-### Files
+### Package Structure
 
-- `main.go` - Entry point, coordinates session fetching, event subscription, and TUI
-- `state.go` - SharedState type for thread-safe session coordination
-- `tui.go` - Bubbletea model implementing the interactive TUI
-- `client/` - Auto-generated API client (do not edit manually)
+```
+opencode-flat/
+├── main.go              # Application entry point and orchestration
+├── config/              # Environment-based configuration
+├── internal/            # Shared constants and internal utilities
+├── session/             # Session management and state coordination
+│   ├── state.go        # Thread-safe shared state
+│   └── manager.go      # Session selection and API operations
+├── events/              # Event handling and formatting
+│   ├── subscriber.go   # SSE stream subscription
+│   ├── parser.go       # Event parsing
+│   ├── formatter.go    # Event display formatting
+│   ├── helpers.go      # Utility functions
+│   └── types.go        # Event type constants
+├── terminal/            # Terminal I/O handling
+│   ├── cursor.go       # Cursor movement utilities
+│   ├── input.go        # Raw input reading
+│   └── display.go      # Display coordination
+└── client/              # Auto-generated API client
+```
 
 ### How It Works
 
-1. **Session Fetching** (`listSessions`):
+The application uses a concurrent event-driven architecture with four main goroutines:
+
+1. **Session Fetcher** (`session.ListAndSelectSession`):
    - Fetches sessions from OpenCode API filtered by current directory
    - Sorts by `Time.Updated` descending
-   - Sets the first session as active in SharedState
+   - Sets the most recent session as active
 
-2. **Event Filtering** (`subscribeToEvents`):
-   - Waits for session to be ready
-   - Subscribes to Server-Sent Events (SSE) from OpenCode
-   - Filters events to only show:
-     - Events with `sessionID` matching the active session
-     - Session-less events (TUI commands, VCS updates, etc.)
-   - Sends filtered events to Bubbletea via channel
+2. **Event Subscriber** (`events.Subscribe`):
+   - Connects to Server-Sent Events (SSE) stream
+   - Parses incoming events
+   - Forwards events to display coordinator
 
-3. **TUI** (`tui.go`):
-   - Displays events as they arrive (formatted output)
-   - Shows input prompt at bottom using `bubbles/textinput`
-   - Sends messages via `SessionPromptAsync` (non-blocking)
-   - All output prints to stdout, scrolls naturally in terminal
+3. **Input Reader** (`terminal.StartInputReader`):
+   - Reads raw terminal input
+   - Parses control sequences (Ctrl-A, arrows, etc.)
+   - Sends input actions to display coordinator
+
+4. **Display Coordinator** (`terminal.DisplayCoordinator`):
+   - Formats and displays events
+   - Handles input actions (text editing, cursor movement)
+   - Sends messages to OpenCode API
+   - Manages prompt line display
+
+### Keyboard Shortcuts
+
+The terminal provides Bash-like readline functionality:
+
+- **Ctrl-A** - Move to beginning of line
+- **Ctrl-E** - Move to end of line
+- **Ctrl-W** - Delete word backward
+- **Ctrl-K** - Kill to end of line
+- **Ctrl-U** - Kill entire line
+- **Alt-F** - Forward one word
+- **Alt-B** - Backward one word
+- **Arrow Keys** - Move cursor left/right
+- **Backspace** - Delete character
+- **Enter** - Submit message
+- **Ctrl-C** - Exit
 
 ### Event Types Handled
 
-- **Session Events**: `session.status`, `session.idle`, `session.error`
-- **Message Events**: `message.updated`, `message.part.updated` (streaming deltas)
-- **TUI Events**: `tui.toast.show`, `tui.prompt.append`
-- **Generic Events**: All other events displayed with JSON formatting
-
-## Implementation Details
+- **Message Events**: `message.updated`, `message.part.updated` (streaming)
+- **Session Events**: `session.diff`, `session.updated`, etc.
+- **Permission Events**: `permission.asked`, `permission.replied`
+- **Info/Error Events**: Application status messages
 
 ### Thread Safety
 
-- `SharedState` uses `sync.RWMutex` for safe concurrent access
-- Event channel provides safe communication between goroutines
-- Bubbletea handles its own concurrency via the Elm architecture
-
-### API Usage
-
-- **SessionList**: Fetches sessions with directory filtering
-- **EventSubscribe**: SSE stream for real-time events
-- **SessionPromptAsync**: Sends messages asynchronously (responses via events)
-
-### Scrolling Behavior
-
-Unlike traditional TUI applications that manage viewports, this client:
-- Prints all logs directly to stdout with newlines
-- Lets the terminal handle scrolling naturally
-- Works seamlessly with tmux scrollback
-- Keeps prompt at bottom via Bubbletea's view rendering
+- `session.SharedState` uses `sync.RWMutex` for safe concurrent access
+- Event channels provide safe communication between goroutines
+- All terminal output coordinated through single display goroutine
 
 ## Troubleshooting
 
@@ -108,13 +145,13 @@ Unlike traditional TUI applications that manage viewports, this client:
 The client needs to run in a proper terminal. This error occurs when stdin is not a TTY.
 
 ### "Failed to list sessions"
-Ensure the OpenCode server is running on `http://127.0.0.1:4096`.
+Ensure the OpenCode server is running. Check server address with `OPENCODE_SERVER_URL` and `OPENCODE_SERVER_PORT`.
 
 ### "No sessions found"
 The client filters sessions by the current working directory. Make sure you're in a directory with OpenCode sessions.
 
 ### Events not appearing
-Events are filtered to the active session. If you interact with a different session in the browser, those events won't appear.
+Set `OPENCODE_VERBOSE_EVENTS=true` to see all events. By default, noise events are filtered out.
 
 ## Development
 
