@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -43,6 +44,7 @@ func main() {
 
 	// Set up signal handling
 	sigChan := make(chan os.Signal, 1)
+	shutdownChan := make(chan struct{}, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 
 	// Create a new client connecting to opencode on 127.0.0.1:4096
@@ -92,7 +94,8 @@ func main() {
 	go func() {
 		for {
 			events <- map[string]any{
-				"test": time.Now(),
+				"properties": time.Now(),
+                                "type": "mock",
 			}
 			time.Sleep(3 * time.Second)
 		}
@@ -109,55 +112,71 @@ func main() {
 	go func() {
 		reader := bufio.NewReader(os.Stdin)
 		for {
-			r, _, err := reader.ReadRune()
-			if err != nil {
-				break
-			}
-			slog.Debug("Read character from stdin", "char", string(r), "code", int(r))
-
-			// Handle special control sequences
-			if r == '\r' || r == '\n' {
-				inputChan <- inputAction{actionType: "submit"}
-			} else if r == 127 || r == 8 { // backspace
-				inputChan <- inputAction{actionType: "backspace"}
-			} else if r == 3 { // Ctrl-C
-				inputChan <- inputAction{actionType: "ctrl-c"}
-			} else if r == 1 { // Ctrl-A (beginning of line)
-				inputChan <- inputAction{actionType: "ctrl-a"}
-			} else if r == 5 { // Ctrl-E (end of line)
-				inputChan <- inputAction{actionType: "ctrl-e"}
-			} else if r == 23 { // Ctrl-W (delete word backward)
-				inputChan <- inputAction{actionType: "ctrl-w"}
-			} else if r == 11 { // Ctrl-K (kill to end of line)
-				inputChan <- inputAction{actionType: "ctrl-k"}
-			} else if r == 21 { // Ctrl-U (kill entire line)
-				inputChan <- inputAction{actionType: "ctrl-u"}
-			} else if r == 27 { // ESC - potential Alt sequence or arrow keys
-				// Read next character to check for Alt+key or arrow keys
-				r2, _, err := reader.ReadRune()
-				if err == nil {
-					if r2 == 'f' { // Alt-F (forward word)
-						inputChan <- inputAction{actionType: "alt-f"}
-					} else if r2 == 'b' { // Alt-B (backward word)
-						inputChan <- inputAction{actionType: "alt-b"}
-					} else if r2 == '[' { // Arrow keys start with ESC [
-						r3, _, err := reader.ReadRune()
-						if err == nil {
-							if r3 == 'C' { // Right arrow
-								inputChan <- inputAction{actionType: "right"}
-							} else if r3 == 'D' { // Left arrow
-								inputChan <- inputAction{actionType: "left"}
-							} else {
-								slog.Debug("Unknown arrow sequence", "code", int(r3))
-							}
-						}
-					} else {
-						// Unknown escape sequence, ignore for now
-						slog.Debug("Unknown escape sequence", "first", int(r), "second", int(r2))
-					}
+			select {
+			case <-ctx.Done():
+				slog.Debug("Input reader shutting down")
+				return
+			default:
+				r, _, err := reader.ReadRune()
+				if err != nil {
+					break
 				}
-			} else {
-				inputChan <- inputAction{actionType: "char", char: r}
+				slog.Debug("Read character from stdin", "char", string(r), "code", int(r))
+
+				// Handle special control sequences
+				if r == '\r' || r == '\n' {
+					select {
+					case inputChan <- inputAction{actionType: "submit"}:
+					case <-ctx.Done():
+						slog.Debug("Input reader shutting down on context cancel")
+						return
+					}
+				} else if r == 127 || r == 8 { // backspace
+					select {
+					case inputChan <- inputAction{char: 0}: // special marker for backspace
+					case <-ctx.Done():
+						slog.Debug("Input reader shutting down on context cancel")
+						return
+					}
+				} else if r == 3 { // Ctrl-C
+					close(shutdownChan)
+				} else if r == 1 { // Ctrl-A (beginning of line)
+					inputChan <- inputAction{actionType: "ctrl-a"}
+				} else if r == 5 { // Ctrl-E (end of line)
+					inputChan <- inputAction{actionType: "ctrl-e"}
+				} else if r == 23 { // Ctrl-W (delete word backward)
+					inputChan <- inputAction{actionType: "ctrl-w"}
+				} else if r == 11 { // Ctrl-K (kill to end of line)
+					inputChan <- inputAction{actionType: "ctrl-k"}
+				} else if r == 21 { // Ctrl-U (kill entire line)
+					inputChan <- inputAction{actionType: "ctrl-u"}
+				} else if r == 27 { // ESC - potential Alt sequence or arrow keys
+					// Read next character to check for Alt+key or arrow keys
+					r2, _, err := reader.ReadRune()
+					if err == nil {
+						if r2 == 'f' { // Alt-F (forward word)
+							inputChan <- inputAction{actionType: "alt-f"}
+						} else if r2 == 'b' { // Alt-B (backward word)
+							inputChan <- inputAction{actionType: "alt-b"}
+						} else if r2 == '[' { // Arrow keys start with ESC [
+							r3, _, err := reader.ReadRune()
+							if err == nil {
+								if r3 == 'C' { // Right arrow
+									inputChan <- inputAction{actionType: "right"}
+								} else if r3 == 'D' { // Left arrow
+									inputChan <- inputAction{actionType: "left"}
+								} else {
+									slog.Debug("Unknown arrow sequence", "code", int(r3))
+								}
+							}
+						} else {
+							// Unknown escape sequence, ignore for now
+							slog.Debug("Unknown escape sequence", "first", int(r), "second", int(r2))
+						}
+					}
+				} else {
+					inputChan <- inputAction{actionType: "char", char: r}
+				}
 			}
 		}
 	}()
@@ -168,9 +187,13 @@ func main() {
 		fmt.Print("Enter text: ")
 		for {
 			select {
+			case <-ctx.Done():
+				slog.Debug("Display coordinator shutting down")
+				return
 			case evt := <-events:
 				currentInput := state.GetInput()
-				eventLine := fmt.Sprintf("Got event %v", evt)
+                                
+				eventLine := fmt.Sprintf("Got event %s", evt["type"])
 				state.AddEventLine(eventLine)
 				clearPromptLine()
 				fmt.Println(eventLine)
@@ -188,7 +211,36 @@ func main() {
 				case "submit":
 					slog.Debug("Submit action")
 					fmt.Print("\r\n")
-					fmt.Printf("Got prompt: %s\r\n", currentInput)
+					text := state.GetInput()
+
+					// Send message to OpenCode session
+					session := state.GetActiveSession()
+					if session != nil {
+						fmt.Printf("Sending to session %s: %s\r\n", session.Id, text)
+
+						// Construct prompt body manually as JSON
+						bodyData := map[string]interface{}{
+							"parts": []map[string]interface{}{
+								{"text": text, "type": "text"},
+							},
+						}
+						bodyJSON, err := json.Marshal(bodyData)
+						if err != nil {
+							fmt.Fprintf(os.Stderr, "Error marshaling prompt body: %v\r\n", err)
+						} else {
+							resp, err := c.SessionPromptWithBodyWithResponse(ctx, session.Id, nil, "application/json", bytes.NewReader(bodyJSON))
+							if err != nil {
+								fmt.Fprintf(os.Stderr, "Error sending message: %v\r\n", err)
+							} else if resp.HTTPResponse != nil {
+								fmt.Printf("Message sent successfully (status: %d)\r\n", resp.HTTPResponse.StatusCode)
+							} else {
+								fmt.Printf("Message sent with unknown response\r\n")
+							}
+						}
+					} else {
+						fmt.Printf("No active session\r\n")
+					}
+
 					state.SetInput("")
 					cursorPos = 0
 					fmt.Print("Enter text: ")
@@ -208,8 +260,7 @@ func main() {
 				case "ctrl-c":
 					slog.Debug("Ctrl-C received, exiting")
 					fmt.Print("\r\n")
-					cancel()
-					return
+					close(shutdownChan)
 				case "left":
 					// Move cursor left (but not before position 0)
 					if cursorPos > 0 {
@@ -313,8 +364,14 @@ func main() {
 	}()
 
 	// wait for shutdown signal
-	<-sigChan
-	fmt.Println("\nReceived shutdown signal, exiting...")
+	select {
+	case <-sigChan:
+		fmt.Println("\nReceived shutdown signal, exiting...")
+	case <-shutdownChan:
+		fmt.Println("\nReceived Ctrl-C shutdown, exiting...")
+	case <-ctx.Done():
+		fmt.Println("\nContext cancelled, exiting...")
+	}
 	cancel()
 
 	// Wait for goroutines to finish
