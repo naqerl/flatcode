@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 func main() {
@@ -41,6 +42,14 @@ func initialModel() model {
 	t.ShowLineNumbers = false
 	t.SetHeight(1)
 	t.Focus()
+
+	// Remove cursor line background
+	focusedStyle, blurredStyle := textarea.DefaultStyles()
+	focusedStyle.CursorLine = lipgloss.NewStyle()
+	blurredStyle.CursorLine = lipgloss.NewStyle()
+	t.FocusedStyle = focusedStyle
+	t.BlurredStyle = blurredStyle
+
 	return model{textarea: t}
 }
 
