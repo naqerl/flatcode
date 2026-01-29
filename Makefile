@@ -8,7 +8,6 @@ gen-client:
 
 vet: fmt
 	go vet ./...
-	go mod download
 
 fmt:
 	go fmt ./...

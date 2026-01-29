@@ -7,16 +7,31 @@ package main
 import (
 	"fmt"
 	"os"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
 
 func main() {
-	p := tea.NewProgram(initialModel())
+	m := initialModel()
+	p := tea.NewProgram(m)
+
+	// Start goroutine that sends messages in a loop
+	go func() {
+		for {
+			time.Sleep(2 * time.Second)
+			p.Send(flatcodeMessage{content: "Test log"})
+		}
+	}()
+
 	if _, err := p.Run(); err != nil {
 		fmt.Printf("Alas, there's been an error: %v", err)
 		os.Exit(1)
 	}
+}
+
+type flatcodeMessage struct {
+	content string
 }
 
 type model struct {
@@ -37,13 +52,22 @@ func initialModel() model {
 	}
 }
 
+func sendLogMessage() tea.Cmd {
+	return func() tea.Msg {
+		time.Sleep(2 * time.Second)
+		return flatcodeMessage{content: "Test log"}
+	}
+}
+
 func (m model) Init() tea.Cmd {
-	// Just return `nil`, which means "no I/O right now, please."
 	return nil
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+
+	case flatcodeMessage:
+		return m, tea.Println(msg.content)
 
 	// Is it a key press?
 	case tea.KeyMsg:
