@@ -5,8 +5,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 )
 
 type flatcodeMessage struct {
@@ -23,7 +23,7 @@ func initialModel() model {
 	ti := textinput.New()
 	ti.Placeholder = "Type something..."
 	ti.Focus()
-	ti.Width = 80
+	ti.SetWidth(80)
 
 	return model{input: ti, width: 80, height: 24}
 }
@@ -39,14 +39,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		m.input.Width = msg.Width
+		m.input.SetWidth(msg.Width)
 		return m, nil
 
 	case flatcodeMessage:
 		return m, tea.Println(msg.content)
 
-	case tea.KeyMsg:
-		if msg.Type == tea.KeyEnter {
+	case tea.KeyPressMsg:
+		if msg.String() == "enter" {
 			content := m.input.Value()
 			if content != "" {
 				m.input.Reset()
@@ -54,8 +54,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		switch msg.Type {
-		case tea.KeyCtrlC:
+		switch msg.String() {
+		case "ctrl+c":
 			return m, tea.Quit
 		default:
 			if !m.input.Focused() {
@@ -68,8 +68,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-func (m model) View() string {
-	return m.input.View()
+func (m model) View() tea.View {
+	return tea.NewView(m.input.View())
 }
 
 func main() {
