@@ -122,7 +122,6 @@ func (p *Provider) Events() <-chan provider.AgentEvent {
 }
 
 // Session returns the current session info
-// TODO: Useless pointer to the readonly data
 func (p *Provider) Session() *provider.SessionInfo {
 	p.sessionMu.RLock()
 	defer p.sessionMu.RUnlock()
