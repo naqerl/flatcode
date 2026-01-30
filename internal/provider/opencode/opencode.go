@@ -20,6 +20,7 @@ import (
 type Provider struct {
 	client    *client.ClientWithResponses
 	session   *client.Session
+	sessionMu sync.RWMutex // Protects session field
 	events    chan provider.AgentEvent
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -51,17 +52,27 @@ func (p *Provider) Init(ctx context.Context) error {
 
 	p.client = c
 
-	p.wg.Add(2)
-	go p.listSessions(cwd)
-	go p.subscribeToEvents()
+	p.wg.Go(func() { p.listSessions(cwd) })
+	// Small delay to ensure session is selected before subscribing to events
+	// This prevents race conditions where events arrive before session is ready
+	time.Sleep(100 * time.Millisecond)
+	p.wg.Go(p.subscribeToEvents)
 
 	return nil
 }
 
-// SendMessage sends a user message to the agent
+// SendMessage sends a user message to the agent asynchronously
 func (p *Provider) SendMessage(ctx context.Context, text string) error {
-	if p.client == nil || p.session == nil {
-		return fmt.Errorf("client or session not ready")
+	if p.client == nil {
+		return fmt.Errorf("client not ready")
+	}
+
+	p.sessionMu.RLock()
+	session := p.session
+	p.sessionMu.RUnlock()
+
+	if session == nil {
+		return fmt.Errorf("session not ready")
 	}
 
 	bodyData := map[string]interface{}{
@@ -74,17 +85,24 @@ func (p *Provider) SendMessage(ctx context.Context, text string) error {
 		return fmt.Errorf("marshaling message: %w", err)
 	}
 
-	resp, err := p.client.SessionPromptWithBodyWithResponse(p.ctx, p.session.Id, nil, "application/json", bytes.NewReader(bodyJSON))
-	if err != nil {
-		return fmt.Errorf("sending message: %w", err)
-	}
+	// Send message asynchronously to not block the UI
+	p.wg.Go(func() {
+		// Use SessionPromptAsync which returns immediately without waiting for response
+		resp, err := p.client.SessionPromptAsyncWithBody(p.ctx, session.Id, nil, "application/json", bytes.NewReader(bodyJSON))
+		if err != nil {
+			p.events <- provider.AgentEvent{
+				Type: provider.EventTypeError,
+				Data: provider.ErrorData{Error: fmt.Sprintf("sending message: %v", err)},
+			}
+			return
+		}
+		defer resp.Body.Close()
 
-	if resp.HTTPResponse != nil {
 		p.events <- provider.AgentEvent{
 			Type: provider.EventTypeStatus,
-			Data: provider.StatusData{Status: fmt.Sprintf("Sent (Status: %d)", resp.HTTPResponse.StatusCode)},
+			Data: provider.StatusData{Status: fmt.Sprintf("Sent (Status: %d)", resp.StatusCode)},
 		}
-	}
+	})
 
 	return nil
 }
@@ -96,6 +114,9 @@ func (p *Provider) Events() <-chan provider.AgentEvent {
 
 // Session returns the current session info
 func (p *Provider) Session() *provider.SessionInfo {
+	p.sessionMu.RLock()
+	defer p.sessionMu.RUnlock()
+
 	if p.session == nil {
 		return nil
 	}
@@ -118,7 +139,6 @@ func (p *Provider) Close() error {
 }
 
 func (p *Provider) listSessions(directory string) {
-	defer p.wg.Done()
 
 	resp, err := p.client.SessionListWithResponse(p.ctx, &client.SessionListParams{
 		Directory: &directory,
@@ -144,7 +164,9 @@ func (p *Provider) listSessions(directory string) {
 		return sessions[i].Time.Updated > sessions[j].Time.Updated
 	})
 
+	p.sessionMu.Lock()
 	p.session = &sessions[0]
+	p.sessionMu.Unlock()
 	p.events <- provider.AgentEvent{
 		Type: provider.EventTypeConnected,
 		Data: provider.ConnectedData{Message: fmt.Sprintf("Selected session: %s (%s)", sessions[0].Title, sessions[0].Id)},
@@ -152,7 +174,6 @@ func (p *Provider) listSessions(directory string) {
 }
 
 func (p *Provider) subscribeToEvents() {
-	defer p.wg.Done()
 
 	time.Sleep(500 * time.Millisecond)
 
