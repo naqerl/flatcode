@@ -1,0 +1,23 @@
+package provider
+
+import "context"
+
+// AgentProvider is an abstraction for AI agent interactions.
+// It provides a provider-agnostic interface for sending messages,
+// receiving events, and managing sessions.
+type AgentProvider interface {
+	// Init initializes the provider (connect, authenticate, select session, etc.)
+	Init(ctx context.Context) error
+
+	// SendMessage sends a user message to the agent
+	SendMessage(ctx context.Context, text string) error
+
+	// Events returns the event channel for receiving updates from the agent
+	Events() <-chan AgentEvent
+
+	// Session returns the current session information
+	Session() *SessionInfo
+
+	// Close closes the provider and cleans up resources
+	Close() error
+}

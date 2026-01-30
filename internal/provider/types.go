@@ -1,0 +1,75 @@
+package provider
+
+import "time"
+
+// AgentEventType represents the type of event from the agent
+type AgentEventType string
+
+const (
+	// EventTypeMessagePart is emitted when a new part of a message is received
+	EventTypeMessagePart AgentEventType = "message.part"
+	// EventTypeMessageComplete is emitted when a message is complete
+	EventTypeMessageComplete AgentEventType = "message.complete"
+	// EventTypeToolCall is emitted when the agent wants to execute a tool
+	EventTypeToolCall AgentEventType = "tool.call"
+	// EventTypePermissionRequest is emitted when the agent needs permission
+	EventTypePermissionRequest AgentEventType = "permission.request"
+	// EventTypeStatus is emitted when the session status changes
+	EventTypeStatus AgentEventType = "status"
+	// EventTypeError is emitted when an error occurs
+	EventTypeError AgentEventType = "error"
+	// EventTypeConnected is emitted when successfully connected
+	EventTypeConnected AgentEventType = "connected"
+	// EventTypeSessionUpdated is emitted when the session is updated
+	EventTypeSessionUpdated AgentEventType = "session.updated"
+	// EventTypeDiff is emitted when the session diff is updated
+	EventTypeDiff AgentEventType = "diff"
+)
+
+// AgentEvent represents an event from the agent.
+// The Data field contains type-specific data that should be type-asserted
+// based on the Type field.
+type AgentEvent struct {
+	Type AgentEventType
+	Data any
+}
+
+// MessagePartData contains data for EventTypeMessagePart events
+type MessagePartData struct {
+	Content string
+	Tool    string
+}
+
+// ToolCallData contains data for EventTypeToolCall events
+type ToolCallData struct {
+	Name string
+}
+
+// PermissionRequestData contains data for EventTypePermissionRequest events
+type PermissionRequestData struct {
+	Message string
+}
+
+// StatusData contains data for EventTypeStatus events
+type StatusData struct {
+	Status string
+}
+
+// ErrorData contains data for EventTypeError events
+type ErrorData struct {
+	Error string
+}
+
+// ConnectedData contains data for EventTypeConnected events
+type ConnectedData struct {
+	Message string
+}
+
+// SessionInfo contains information about the current session
+type SessionInfo struct {
+	ID        string
+	Title     string
+	Directory string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
