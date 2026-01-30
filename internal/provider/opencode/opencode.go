@@ -6,14 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/ai-shift/flatcode/client"
 	"github.com/ai-shift/flatcode/internal/provider"
+	"github.com/ai-shift/flatcode/internal/provider/opencode/client"
 )
 
 // Provider implements the provider.AgentProvider interface for OpenCode
@@ -29,7 +28,7 @@ type Provider struct {
 }
 
 // NewProvider creates a new OpenCode provider
-func NewProvider(serverURL string) *Provider {
+func New(serverURL string) *Provider {
 	return &Provider{
 		events:    make(chan provider.AgentEvent, 100),
 		serverURL: serverURL,
@@ -44,35 +43,20 @@ func (p *Provider) Init(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("creating client: %w", err)
 	}
-
-	cwd, err := os.Getwd()
-	if err != nil {
-		return fmt.Errorf("getting cwd: %w", err)
-	}
-
 	p.client = c
-
-	p.wg.Go(func() { p.listSessions(cwd) })
-	// Small delay to ensure session is selected before subscribing to events
-	// This prevents race conditions where events arrive before session is ready
-	time.Sleep(100 * time.Millisecond)
-	p.wg.Go(p.subscribeToEvents)
 
 	return nil
 }
 
-// SendMessage sends a user message to the agent asynchronously
+// SendMessage sends a user message to the agent
 func (p *Provider) SendMessage(ctx context.Context, text string) error {
 	if p.client == nil {
 		return fmt.Errorf("client not ready")
 	}
 
-	p.sessionMu.RLock()
-	session := p.session
-	p.sessionMu.RUnlock()
-
-	if session == nil {
-		return fmt.Errorf("session not ready")
+	session, err := p.getOrCreateSession(ctx)
+	if err != nil {
+		return fmt.Errorf("getting or creating session: %w", err)
 	}
 
 	bodyData := map[string]interface{}{
@@ -85,26 +69,51 @@ func (p *Provider) SendMessage(ctx context.Context, text string) error {
 		return fmt.Errorf("marshaling message: %w", err)
 	}
 
-	// Send message asynchronously to not block the UI
-	p.wg.Go(func() {
-		// Use SessionPromptAsync which returns immediately without waiting for response
-		resp, err := p.client.SessionPromptAsyncWithBody(p.ctx, session.Id, nil, "application/json", bytes.NewReader(bodyJSON))
-		if err != nil {
-			p.events <- provider.AgentEvent{
-				Type: provider.EventTypeError,
-				Data: provider.ErrorData{Error: fmt.Sprintf("sending message: %v", err)},
-			}
-			return
-		}
-		defer resp.Body.Close()
+	resp, err := p.client.SessionPromptAsyncWithBodyWithResponse(p.ctx, session.Id, nil, "application/json", bytes.NewReader(bodyJSON))
+	if err != nil {
+		return fmt.Errorf("sending message: %w", err)
+	}
 
-		p.events <- provider.AgentEvent{
-			Type: provider.EventTypeStatus,
-			Data: provider.StatusData{Status: fmt.Sprintf("Sent (Status: %d)", resp.StatusCode)},
-		}
-	})
+	p.events <- provider.AgentEvent{
+		Type: provider.EventTypeStatus,
+		Data: provider.StatusData{Status: fmt.Sprintf("Sent (Status: %d)", resp.StatusCode())},
+	}
 
 	return nil
+}
+
+// getOrCreateSession returns the current session or creates a new one if none exists
+func (p *Provider) getOrCreateSession(ctx context.Context) (*client.Session, error) {
+	p.sessionMu.RLock()
+	session := p.session
+	p.sessionMu.RUnlock()
+
+	if session != nil {
+		return session, nil
+	}
+
+	// Need to create a new session
+	p.sessionMu.Lock()
+	defer p.sessionMu.Unlock()
+
+	// Double-check after acquiring write lock
+	if p.session != nil {
+		return p.session, nil
+	}
+
+	// Create a new session
+	createBody := client.SessionCreateJSONRequestBody{}
+	createResp, err := p.client.SessionCreateWithResponse(ctx, nil, createBody)
+	if err != nil {
+		return nil, fmt.Errorf("creating session: %w", err)
+	}
+
+	if createResp.JSON200 == nil {
+		return nil, fmt.Errorf("failed to create session: status %d", createResp.StatusCode())
+	}
+
+	p.session = createResp.JSON200
+	return p.session, nil
 }
 
 // Events returns the event channel
@@ -113,6 +122,7 @@ func (p *Provider) Events() <-chan provider.AgentEvent {
 }
 
 // Session returns the current session info
+// TODO: Useless pointer to the readonly data
 func (p *Provider) Session() *provider.SessionInfo {
 	p.sessionMu.RLock()
 	defer p.sessionMu.RUnlock()
@@ -174,9 +184,6 @@ func (p *Provider) listSessions(directory string) {
 }
 
 func (p *Provider) subscribeToEvents() {
-
-	time.Sleep(500 * time.Millisecond)
-
 	resp, err := p.client.EventSubscribe(p.ctx, nil)
 	if err != nil {
 		p.events <- provider.AgentEvent{
@@ -235,10 +242,6 @@ func (p *Provider) parseEvent(line string) *provider.AgentEvent {
 		return nil
 	}
 
-	return p.formatEvent(event)
-}
-
-func (p *Provider) formatEvent(event map[string]any) *provider.AgentEvent {
 	eventType, _ := event["type"].(string)
 	properties, _ := event["properties"].(map[string]any)
 

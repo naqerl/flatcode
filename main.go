@@ -12,21 +12,11 @@ import (
 )
 
 func main() {
-	// Load configuration
 	cfg := config.MustLoad()
-
-	// Create provider
-	prov := opencode.NewProvider(cfg.ServerURL)
-
-	// Create TUI model
+	prov := opencode.New(cfg.ServerURL)
 	model := ui.NewModel(prov)
-
-	// Create TUI program
 	program := tea.NewProgram(model)
-
-	// Create and run application
 	application := app.New(prov, program)
-
 	if err := application.Run(); err != nil {
 		fmt.Printf("Alas, there's been an error: %v\n", err)
 		os.Exit(1)
