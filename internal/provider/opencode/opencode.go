@@ -41,6 +41,7 @@ type Provider struct {
 	serverURL       string
 	messageBuffer   *messageBuffer // Accumulates message chunks
 	messageBufferMu sync.Mutex     // Protects messageBuffer
+	pendingAgent    string         // Agent from message.updated, used when buffer is created
 }
 
 // modelInfo stores the essential model information we need
@@ -857,11 +858,13 @@ func (p *Provider) parseEvent(line string) (provider.AgentEvent, error) {
 	case "message.part.updated":
 		return p.handleMessagePartUpdated(properties)
 	case "message.updated":
-		// Extract agent from info and store it in the message buffer
+		// Extract agent from info and store it for when the buffer is created
 		// The actual content will come in step-finish event
 		if info, ok := properties["info"].(map[string]any); ok {
 			if agent, ok := info["agent"].(string); ok {
 				p.messageBufferMu.Lock()
+				p.pendingAgent = agent
+				// Also update existing buffer if it exists
 				if p.messageBuffer != nil {
 					p.messageBuffer.agent = agent
 				}
@@ -949,7 +952,9 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 		p.messageBufferMu.Lock()
 		p.messageBuffer = &messageBuffer{
 			messageID: messageID,
+			agent:     p.pendingAgent, // Use pending agent if available
 		}
+		p.pendingAgent = "" // Clear pending agent after use
 		p.messageBufferMu.Unlock()
 		return provider.AgentEvent{}, nil
 
@@ -962,7 +967,9 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 			// No buffer, create one
 			p.messageBuffer = &messageBuffer{
 				messageID: messageID,
+				agent:     p.pendingAgent, // Use pending agent if available
 			}
+			p.pendingAgent = "" // Clear pending agent after use
 		}
 
 		if delta, ok := properties["delta"].(string); ok {
