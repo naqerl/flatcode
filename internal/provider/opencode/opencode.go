@@ -682,6 +682,66 @@ func (p *Provider) CurrentModel() *provider.ModelInfo {
 	}
 }
 
+// ListCommands returns all available slash commands
+func (p *Provider) ListCommands(ctx context.Context) ([]provider.CommandInfo, error) {
+	if p.client == nil {
+		return nil, fmt.Errorf("client not ready")
+	}
+
+	resp, err := p.client.CommandListWithResponse(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("listing commands: %w", err)
+	}
+
+	if resp.JSON200 == nil {
+		return nil, fmt.Errorf("failed to list commands: status %d", resp.StatusCode())
+	}
+
+	commands := make([]provider.CommandInfo, 0, len(*resp.JSON200))
+	for _, cmd := range *resp.JSON200 {
+		cmdInfo := provider.CommandInfo{
+			Name: cmd.Name,
+		}
+		if cmd.Description != nil {
+			cmdInfo.Description = *cmd.Description
+		}
+		cmdInfo.Hints = cmd.Hints
+		commands = append(commands, cmdInfo)
+	}
+
+	return commands, nil
+}
+
+// ExecuteCommand executes a slash command by name
+func (p *Provider) ExecuteCommand(ctx context.Context, commandName string, arguments []string) error {
+	if p.client == nil {
+		return fmt.Errorf("client not ready")
+	}
+
+	session, err := p.getOrCreateSession(ctx)
+	if err != nil {
+		return fmt.Errorf("getting or creating session: %w", err)
+	}
+
+	// Join arguments into a single string
+	argsStr := ""
+	if len(arguments) > 0 {
+		argsStr = strings.Join(arguments, " ")
+	}
+
+	body := client.SessionCommandJSONRequestBody{
+		Command:   commandName,
+		Arguments: argsStr,
+	}
+
+	_, err = p.client.SessionCommandWithResponse(ctx, session.Id, nil, body)
+	if err != nil {
+		return fmt.Errorf("executing command: %w", err)
+	}
+
+	return nil
+}
+
 func (p *Provider) subscribeToEvents() {
 	resp, err := p.client.EventSubscribe(p.ctx, nil)
 	if err != nil {

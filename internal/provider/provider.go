@@ -45,6 +45,12 @@ type AgentProvider interface {
 	// GetSessionContextUsage returns the current context usage for the session
 	GetSessionContextUsage(ctx context.Context) (int64, error)
 
+	// ListCommands returns all available slash commands
+	ListCommands(ctx context.Context) ([]CommandInfo, error)
+
+	// ExecuteCommand executes a slash command by name
+	ExecuteCommand(ctx context.Context, commandName string, arguments []string) error
+
 	// Close closes the provider and cleans up resources
 	Close() error
 }

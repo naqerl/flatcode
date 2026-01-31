@@ -126,3 +126,10 @@ type ModelInfo struct {
 	Name         string
 	ProviderName string
 }
+
+// CommandInfo contains information about an available slash command
+type CommandInfo struct {
+	Name        string
+	Description string
+	Hints       []string
+}
