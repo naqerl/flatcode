@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
@@ -28,6 +29,17 @@ func (a agentPickerItem) Title() string       { return a.agent.Name }
 func (a agentPickerItem) Description() string { return a.agent.Description }
 func (a agentPickerItem) ID() string          { return a.agent.Name }
 
+// modelPickerItem wraps provider.ModelInfo to implement picker.Item
+type modelPickerItem struct {
+	model provider.ModelInfo
+}
+
+func (m modelPickerItem) Title() string       { return m.model.Name }
+func (m modelPickerItem) Description() string { return m.model.ProviderName }
+func (m modelPickerItem) ID() string {
+	return fmt.Sprintf("%s/%s", m.model.ProviderID, m.model.ModelID)
+}
+
 // Model represents the TUI application state
 type Model struct {
 	input        textinput.Model
@@ -38,10 +50,11 @@ type Model struct {
 	cancel       context.CancelFunc
 	picker       picker.Picker
 	showPicker   bool
-	pickerType   string // "session" or "agent"
-	ctrlXPressed bool   // Tracks if Ctrl+X was pressed
-	currentAgent string // Current agent name
-	defaultAgent string // Default agent name (for placeholder)
+	pickerType   string              // "session", "agent", or "model"
+	ctrlXPressed bool                // Tracks if Ctrl+X was pressed
+	currentAgent string              // Current agent name
+	defaultAgent string              // Default agent name (for placeholder)
+	currentModel *provider.ModelInfo // Current model info
 }
 
 // NewModel creates a new TUI model
@@ -68,13 +81,18 @@ func NewModel(p provider.AgentProvider) Model {
 	return m
 }
 
-// updatePromptPrefix updates the prompt prefix based on current agent
+// updatePromptPrefix updates the prompt prefix based on current agent and model
 func (m *Model) updatePromptPrefix() {
 	agentName := m.currentAgent
 	if agentName == "" {
 		agentName = m.defaultAgent
 	}
-	m.input.Prompt = fmt.Sprintf("[%s] < ", agentName)
+
+	if m.currentModel != nil {
+		m.input.Prompt = fmt.Sprintf("[%s:%s] < ", agentName, m.currentModel.ModelID)
+	} else {
+		m.input.Prompt = fmt.Sprintf("[%s] < ", agentName)
+	}
 }
 
 // Init initializes the model
@@ -126,6 +144,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case agentsInitializedMsg:
 		return m.handleAgentsInitialized(msg)
 
+	case modelListLoadedMsg:
+		return m.handleModelListLoaded(msg)
+
 	case tea.KeyPressMsg:
 		return m.handleKeyPress(msg)
 	}
@@ -141,10 +162,14 @@ func (m Model) handlePickerUpdate(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.picker.IsDone() {
 		m.showPicker = false
 		if result := m.picker.GetResult(); result != nil {
-			if m.pickerType == "agent" {
+			switch m.pickerType {
+			case "agent":
 				return m.setAgent(result.ID)
+			case "model":
+				return m.setModel(result.ID)
+			default:
+				return m.setSession(result.ID, result.Title)
 			}
-			return m.setSession(result.ID, result.Title)
 		}
 	}
 
@@ -205,8 +230,10 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m.showSessionPicker()
 		case "a":
 			return m.showAgentPicker()
+		case "m":
+			return m.showModelPicker()
 		}
-		// If it's not 's' or 'a', just ignore and continue
+		// If it's not 's', 'a', or 'm', just ignore and continue
 	}
 
 	if msg.String() == "enter" {
@@ -257,6 +284,11 @@ type agentListLoadedMsg struct {
 // agentsInitializedMsg is sent when agents are loaded on startup
 type agentsInitializedMsg struct {
 	agents []provider.AgentInfo
+}
+
+// modelListLoadedMsg is sent when models are loaded
+type modelListLoadedMsg struct {
+	models []provider.ModelInfo
 }
 
 func (m Model) handleEnter() (tea.Model, tea.Cmd) {
@@ -336,6 +368,8 @@ func (m Model) setAgent(agentName string) (tea.Model, tea.Cmd) {
 	}
 
 	m.currentAgent = agentName
+	// Clear current model when switching agents (model is per-agent)
+	m.currentModel = nil
 	m.updatePromptPrefix()
 
 	return m, tea.Println(fmt.Sprintf("Agent switched [to:%s]", agentName))
@@ -349,9 +383,65 @@ func (m Model) handleAgentsInitialized(msg agentsInitializedMsg) (tea.Model, tea
 			return m, tea.Println(fmt.Sprintf("[ERROR] Failed to set initial agent: %v", err))
 		}
 		m.currentAgent = firstAgent.Name
+		// Initialize model from agent info if available
+		if firstAgent.ProviderID != "" && firstAgent.ModelID != "" {
+			m.currentModel = &provider.ModelInfo{
+				ProviderID: firstAgent.ProviderID,
+				ModelID:    firstAgent.ModelID,
+			}
+		}
 		m.updatePromptPrefix()
 	}
 	return m, nil
+}
+
+func (m Model) showModelPicker() (tea.Model, tea.Cmd) {
+	// Load models asynchronously
+	return m, func() tea.Msg {
+		models, err := m.provider.ListModels(m.ctx)
+		if err != nil {
+			return provider.AgentEvent{
+				Type: provider.EventTypeError,
+				Data: provider.ErrorData{Error: fmt.Sprintf("[CLI] Error loading models: %v", err)},
+			}
+		}
+
+		return modelListLoadedMsg{models: models}
+	}
+}
+
+func (m Model) handleModelListLoaded(msg modelListLoadedMsg) (tea.Model, tea.Cmd) {
+	m.picker = picker.NewBubbleTea("Select Model", m.width, m.height)
+	items := make([]picker.Item, len(msg.models))
+	for i, model := range msg.models {
+		items[i] = modelPickerItem{model: model}
+	}
+	m.picker.SetItems(items)
+	m.pickerType = "model"
+	m.showPicker = true
+	return m, nil
+}
+
+func (m Model) setModel(modelSlug string) (tea.Model, tea.Cmd) {
+	// Parse provider/model from slug
+	parts := strings.Split(modelSlug, "/")
+	if len(parts) != 2 {
+		return m, tea.Println(fmt.Sprintf("[ERROR] Invalid model slug: %s", modelSlug))
+	}
+	providerID, modelID := parts[0], parts[1]
+
+	if err := m.provider.SetModel(m.ctx, providerID, modelID); err != nil {
+		return m, tea.Println(fmt.Sprintf("[ERROR] Failed to set model: %v", err))
+	}
+
+	// Update current model in UI
+	m.currentModel = &provider.ModelInfo{
+		ProviderID: providerID,
+		ModelID:    modelID,
+	}
+	m.updatePromptPrefix()
+
+	return m, tea.Println(fmt.Sprintf("Model switched [to:%s]", modelSlug))
 }
 
 // getAgentLabel returns the formatted agent label for display
