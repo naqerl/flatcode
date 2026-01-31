@@ -253,22 +253,121 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 			continue
 		}
 
-		// Concatenate all text parts
-		var content strings.Builder
+		// Process all parts and build content representation
+		var textContent strings.Builder
 		for _, part := range m.Parts {
-			if textPart, err := part.AsTextPart(); err == nil {
-				if content.Len() > 0 {
-					content.WriteString("\n")
+			// Unmarshal to check the type field first
+			var partType struct {
+				Type string `json:"type"`
+			}
+			partJSON, _ := json.Marshal(part)
+			json.Unmarshal(partJSON, &partType)
+
+			switch partType.Type {
+			case "text":
+				if textPart, err := part.AsTextPart(); err == nil {
+					if textContent.Len() > 0 {
+						textContent.WriteString("\n")
+					}
+					textContent.WriteString(textPart.Text)
 				}
-				content.WriteString(textPart.Text)
+			case "tool":
+				if toolPart, err := part.AsToolPart(); err == nil {
+					// Build limited tool call representation (no output, no tool name - it's in the header)
+					var toolDetails strings.Builder
+
+					// Try to get tool state details (limited info only)
+					stateJSON, _ := json.Marshal(toolPart.State)
+					var stateMap map[string]interface{}
+					if err := json.Unmarshal(stateJSON, &stateMap); err == nil {
+						if status, ok := stateMap["status"].(string); ok {
+							toolDetails.WriteString(status)
+						}
+						if title, ok := stateMap["title"].(string); ok && title != "" {
+							if toolDetails.Len() > 0 {
+								toolDetails.WriteString(" - ")
+							}
+							toolDetails.WriteString(title)
+						}
+					}
+
+					// Add tool call as separate message so it gets its own formatting
+					messages = append(messages, provider.MessageInfo{
+						ID:       toolPart.Id,
+						Role:     role,
+						Content:  toolDetails.String(),
+						ToolName: toolPart.Tool,
+					})
+				}
+			case "step-start", "step-finish":
+				// Skip step markers entirely
+				continue
+			case "reasoning":
+				if reasoningPart, err := part.AsReasoningPart(); err == nil {
+					if textContent.Len() > 0 {
+						textContent.WriteString("\n")
+					}
+					textContent.WriteString(fmt.Sprintf("[Reasoning: %s]", reasoningPart.Text))
+				}
+			case "file":
+				if filePart, err := part.AsFilePart(); err == nil {
+					if textContent.Len() > 0 {
+						textContent.WriteString("\n")
+					}
+					if filePart.Filename != nil {
+						textContent.WriteString(fmt.Sprintf("[File: %s]", *filePart.Filename))
+					} else {
+						textContent.WriteString("[File]")
+					}
+				}
+			case "agent":
+				if agentPart, err := part.AsAgentPart(); err == nil {
+					if textContent.Len() > 0 {
+						textContent.WriteString("\n")
+					}
+					textContent.WriteString(fmt.Sprintf("[Agent: %s]", agentPart.Name))
+				}
+			case "retry":
+				if retryPart, err := part.AsRetryPart(); err == nil {
+					if textContent.Len() > 0 {
+						textContent.WriteString("\n")
+					}
+					textContent.WriteString(fmt.Sprintf("[Retry attempt %.0f]", retryPart.Attempt))
+				}
+			case "patch":
+				if patchPart, err := part.AsPatchPart(); err == nil {
+					if textContent.Len() > 0 {
+						textContent.WriteString("\n")
+					}
+					textContent.WriteString(fmt.Sprintf("[Patch: %d files]", len(patchPart.Files)))
+				}
+			case "snapshot":
+				if _, err := part.AsSnapshotPart(); err == nil {
+					if textContent.Len() > 0 {
+						textContent.WriteString("\n")
+					}
+					textContent.WriteString("[Snapshot]")
+				}
+			case "compaction":
+				if _, err := part.AsCompactionPart(); err == nil {
+					if textContent.Len() > 0 {
+						textContent.WriteString("\n")
+					}
+					textContent.WriteString("[Compaction]")
+				}
+			default:
+				// Unknown part type, skip
 			}
 		}
 
-		messages = append(messages, provider.MessageInfo{
-			ID:      msgID,
-			Role:    role,
-			Content: content.String(),
-		})
+		// Only add text content message if there's actual content
+		if textContent.Len() > 0 {
+			messages = append(messages, provider.MessageInfo{
+				ID:      msgID,
+				Role:    role,
+				Content: textContent.String(),
+			})
+		}
 	}
 
 	return messages, nil
