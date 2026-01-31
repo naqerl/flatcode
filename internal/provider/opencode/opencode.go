@@ -712,34 +712,69 @@ func (p *Provider) ListCommands(ctx context.Context) ([]provider.CommandInfo, er
 	return commands, nil
 }
 
-// ExecuteCommand executes a slash command by name
-func (p *Provider) ExecuteCommand(ctx context.Context, commandName string, arguments []string) error {
-	if p.client == nil {
-		return fmt.Errorf("client not ready")
+// ExecuteCommand executes a slash command by name asynchronously
+// Events are sent to indicate start and completion of command execution
+func (p *Provider) ExecuteCommand(ctx context.Context, commandName string, arguments []string) {
+	// Send start event immediately
+	p.events <- provider.AgentEvent{
+		Type: provider.EventTypeCommandStart,
+		Data: provider.CommandStartData{Command: commandName},
 	}
 
-	session, err := p.getOrCreateSession(ctx)
-	if err != nil {
-		return fmt.Errorf("getting or creating session: %w", err)
-	}
+	// Execute command asynchronously
+	go func() {
+		if p.client == nil {
+			p.events <- provider.AgentEvent{
+				Type: provider.EventTypeCommandComplete,
+				Data: provider.CommandCompleteData{
+					Command: commandName,
+					Error:   "client not ready",
+				},
+			}
+			return
+		}
 
-	// Join arguments into a single string
-	argsStr := ""
-	if len(arguments) > 0 {
-		argsStr = strings.Join(arguments, " ")
-	}
+		session, err := p.getOrCreateSession(ctx)
+		if err != nil {
+			p.events <- provider.AgentEvent{
+				Type: provider.EventTypeCommandComplete,
+				Data: provider.CommandCompleteData{
+					Command: commandName,
+					Error:   fmt.Sprintf("getting or creating session: %v", err),
+				},
+			}
+			return
+		}
 
-	body := client.SessionCommandJSONRequestBody{
-		Command:   commandName,
-		Arguments: argsStr,
-	}
+		// Join arguments into a single string
+		argsStr := ""
+		if len(arguments) > 0 {
+			argsStr = strings.Join(arguments, " ")
+		}
 
-	_, err = p.client.SessionCommandWithResponse(ctx, session.Id, nil, body)
-	if err != nil {
-		return fmt.Errorf("executing command: %w", err)
-	}
+		body := client.SessionCommandJSONRequestBody{
+			Command:   commandName,
+			Arguments: argsStr,
+		}
 
-	return nil
+		_, err = p.client.SessionCommandWithResponse(ctx, session.Id, nil, body)
+		if err != nil {
+			p.events <- provider.AgentEvent{
+				Type: provider.EventTypeCommandComplete,
+				Data: provider.CommandCompleteData{
+					Command: commandName,
+					Error:   fmt.Sprintf("executing command: %v", err),
+				},
+			}
+			return
+		}
+
+		// Send success event
+		p.events <- provider.AgentEvent{
+			Type: provider.EventTypeCommandComplete,
+			Data: provider.CommandCompleteData{Command: commandName},
+		}
+	}()
 }
 
 func (p *Provider) subscribeToEvents() {

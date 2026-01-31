@@ -24,6 +24,10 @@ const (
 	EventTypeSessionUpdated AgentEventType = "session.updated"
 	// EventTypeDiff is emitted when the session diff is updated
 	EventTypeDiff AgentEventType = "diff"
+	// EventTypeCommandStart is emitted when a command execution starts
+	EventTypeCommandStart AgentEventType = "command.start"
+	// EventTypeCommandComplete is emitted when a command execution completes
+	EventTypeCommandComplete AgentEventType = "command.complete"
 )
 
 // AgentEvent represents an event from the agent.
@@ -63,6 +67,17 @@ type ErrorData struct {
 // ConnectedData contains data for EventTypeConnected events
 type ConnectedData struct {
 	Message string
+}
+
+// CommandStartData contains data for EventTypeCommandStart events
+type CommandStartData struct {
+	Command string
+}
+
+// CommandCompleteData contains data for EventTypeCommandComplete events
+type CommandCompleteData struct {
+	Command string
+	Error   string
 }
 
 // DiffData contains data for EventTypeDiff events

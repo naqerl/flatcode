@@ -48,8 +48,9 @@ type AgentProvider interface {
 	// ListCommands returns all available slash commands
 	ListCommands(ctx context.Context) ([]CommandInfo, error)
 
-	// ExecuteCommand executes a slash command by name
-	ExecuteCommand(ctx context.Context, commandName string, arguments []string) error
+	// ExecuteCommand executes a slash command by name asynchronously
+	// Events are sent to indicate start and completion of command execution
+	ExecuteCommand(ctx context.Context, commandName string, arguments []string)
 
 	// Close closes the provider and cleans up resources
 	Close() error
