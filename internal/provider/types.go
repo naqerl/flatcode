@@ -40,15 +40,17 @@ type AgentEvent struct {
 	Data any
 }
 
-// MessagePartData contains data for EventTypeMessagePart events
+// MessagePartData contains data for EventTypeMessagePart events.
+// Providers should populate only the fields relevant to their implementation.
 type MessagePartData struct {
-	Content     string
-	Tool        string
-	Agent       string     // Agent name from message.info.agent
-	PartID      string     // Unique part ID for deduplication
-	ToolDetails string     // Additional details about the tool call (command, description, etc.)
-	Diffs       []DiffData // File diffs for tool calls (e.g., edit tool)
-	MessageID   string     // Message ID this part belongs to
+	Content string
+	Tool    string // Tool name if this is a tool call
+	Agent   string // Agent name from message.info.agent
+	// Provider-specific fields (optional, may be empty for generic providers)
+	PartID      string     // Unique part ID (provider-specific)
+	ToolDetails string     // Additional tool call details (provider-specific)
+	Diffs       []DiffData // File diffs (provider-specific)
+	MessageID   string     // Message ID this part belongs to (provider-specific)
 }
 
 // ToolCallData contains data for EventTypeToolCall events
@@ -56,16 +58,13 @@ type ToolCallData struct {
 	Name string
 }
 
-// PermissionRequestData contains data for EventTypePermissionRequest events
+// PermissionRequestData contains data for EventTypePermissionRequest events.
+// This is a generic structure that providers can extend via the Metadata field.
 type PermissionRequestData struct {
-	PermissionID string   // ID of the permission request (e.g., "per_xxx")
-	SessionID    string   // Session ID
-	Permission   string   // The permission type/name being requested
-	Patterns     []string // File patterns affected
-	Tool         struct { // Tool information if this is a tool permission
-		MessageID string
-		CallID    string
-	}
+	ID        string            // Generic permission request ID
+	Type      string            // Permission type/name
+	Resources []string          // Resources being accessed (e.g., file patterns)
+	Metadata  map[string]string // Provider-specific metadata
 }
 
 // StatusData contains data for EventTypeStatus events
@@ -100,17 +99,15 @@ type QuestionOption struct {
 	Description string
 }
 
-// QuestionAskedData contains data for EventTypeQuestionAsked events
+// QuestionAskedData contains data for EventTypeQuestionAsked events.
+// This is a generic structure for interactive questions.
 type QuestionAskedData struct {
-	QuestionID string
-	SessionID  string
-	Question   string
-	Header     string
-	Options    []QuestionOption
-	Tool       struct {
-		MessageID string
-		CallID    string
-	}
+	ID      string           // Generic question ID
+	Prompt  string           // The question text
+	Header  string           // Optional header/title
+	Options []QuestionOption // Available options
+	// Provider-specific context (optional)
+	Context map[string]string
 }
 
 // DiffData contains data for EventTypeDiff events
