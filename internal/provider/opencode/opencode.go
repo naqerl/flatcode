@@ -773,6 +773,10 @@ func (p *Provider) subscribeToEvents() {
 var ignoredEvents = map[string]bool{
 	"server.heartbeat":     true,
 	"file.watcher.updated": true,
+	"session.created":      true,
+	"session.idle":         true,
+	"session.error":        true,
+	"question.rejected":    true,
 }
 
 // parseEvent parses an SSE event line and returns a structured event.
@@ -785,13 +789,19 @@ func (p *Provider) parseEvent(line string) (provider.AgentEvent, error) {
 		slog.Debug("parsing event", "raw", line)
 	}
 
+	// Skip empty lines (SSE keep-alive or event boundaries)
+	if line == "" {
+		return provider.AgentEvent{}, nil
+	}
+
 	if !strings.HasPrefix(line, "data: ") {
 		return provider.AgentEvent{}, fmt.Errorf("event parsing: line does not start with 'data: '")
 	}
 
 	jsonData := strings.TrimPrefix(line, "data: ")
 	if jsonData == "" {
-		return provider.AgentEvent{}, fmt.Errorf("event parsing: empty data after prefix")
+		// Empty data payload is valid in SSE, just skip it
+		return provider.AgentEvent{}, nil
 	}
 
 	var event map[string]any
@@ -1142,11 +1152,10 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 			p.pendingAgent = "" // Clear pending agent after use
 		}
 
-		delta, ok := properties["delta"].(string)
-		if !ok {
-			return provider.AgentEvent{}, fmt.Errorf("message.part.updated: missing or invalid 'delta' field for text part")
+		// Delta is optional - some text parts just signal existence without content
+		if delta, ok := properties["delta"].(string); ok {
+			p.messageBuffer.content.WriteString(delta)
 		}
-		p.messageBuffer.content.WriteString(delta)
 		return provider.AgentEvent{}, nil
 
 	case "step-finish":
