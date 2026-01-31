@@ -67,11 +67,13 @@ type ConnectedData struct {
 
 // SessionInfo contains information about the current session
 type SessionInfo struct {
-	ID        string
-	Title     string
-	Directory string
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID           string
+	Title        string
+	Directory    string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	ContextUsed  int64 // Number of tokens used in context
+	ContextLimit int64 // Maximum context window size in tokens
 }
 
 // MessageInfo contains information about a message in the session history
