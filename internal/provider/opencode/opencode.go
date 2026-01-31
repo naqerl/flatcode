@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -48,7 +49,6 @@ func (p *Provider) Init(ctx context.Context) error {
 }
 
 // SendMessage sends a user message to the agent
-// If it succeeds it emits EventTypeStatus with result status code
 func (p *Provider) SendMessage(ctx context.Context, text string) error {
 	if p.client == nil {
 		return fmt.Errorf("client not ready")
@@ -69,14 +69,9 @@ func (p *Provider) SendMessage(ctx context.Context, text string) error {
 		return fmt.Errorf("marshaling message: %w", err)
 	}
 
-	resp, err := p.client.SessionPromptAsyncWithBodyWithResponse(p.ctx, session.Id, nil, "application/json", bytes.NewReader(bodyJSON))
+	_, err = p.client.SessionPromptAsyncWithBodyWithResponse(p.ctx, session.Id, nil, "application/json", bytes.NewReader(bodyJSON))
 	if err != nil {
 		return fmt.Errorf("sending message: %w", err)
-	}
-
-	p.events <- provider.AgentEvent{
-		Type: provider.EventTypeStatus,
-		Data: provider.StatusData{Status: fmt.Sprintf("Sent (Status: %d)", resp.StatusCode())},
 	}
 
 	return nil
@@ -138,6 +133,114 @@ func (p *Provider) Session() *provider.SessionInfo {
 		CreatedAt: time.Unix(int64(p.session.Time.Created), 0),
 		UpdatedAt: time.Unix(int64(p.session.Time.Updated), 0),
 	}
+}
+
+// ListSessions returns all available sessions in the current working directory
+func (p *Provider) ListSessions(ctx context.Context) ([]provider.SessionInfo, error) {
+	if p.client == nil {
+		return nil, fmt.Errorf("client not ready")
+	}
+
+	// Get current working directory
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, fmt.Errorf("getting current directory: %w", err)
+	}
+
+	resp, err := p.client.SessionListWithResponse(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("listing sessions: %w", err)
+	}
+
+	if resp.JSON200 == nil {
+		return nil, fmt.Errorf("failed to list sessions: status %d", resp.StatusCode())
+	}
+
+	sessions := make([]provider.SessionInfo, 0)
+	for _, s := range *resp.JSON200 {
+		// Filter sessions by current working directory
+		if s.Directory == cwd {
+			sessions = append(sessions, provider.SessionInfo{
+				ID:        s.Id,
+				Title:     s.Title,
+				Directory: "[to be implemented]",
+				CreatedAt: time.Unix(int64(s.Time.Created), 0),
+				UpdatedAt: time.Unix(int64(s.Time.Updated), 0),
+			})
+		}
+	}
+
+	return sessions, nil
+}
+
+// SetSession switches to an existing session by ID and returns message history
+func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider.MessageInfo, error) {
+	// TODO: Impossible state that should be resolved BEFORE using the sturct i.e. in Init method or so
+	if p.client == nil {
+		return nil, fmt.Errorf("client not ready")
+	}
+
+	// Get the session
+	getResp, err := p.client.SessionGetWithResponse(ctx, sessionID, nil)
+	if err != nil {
+		return nil, fmt.Errorf("getting session: %w", err)
+	}
+
+	if getResp.JSON200 == nil {
+		return nil, fmt.Errorf("failed to get session: status %d", getResp.StatusCode())
+	}
+
+	// Set the current session
+	p.sessionMu.Lock()
+	p.session = getResp.JSON200
+	p.sessionMu.Unlock()
+
+	// Get message history
+	msgResp, err := p.client.SessionMessagesWithResponse(ctx, sessionID, nil)
+	if err != nil {
+		return nil, fmt.Errorf("getting messages: %w", err)
+	}
+
+	if msgResp.JSON200 == nil {
+		return nil, fmt.Errorf("failed to get messages: status %d", msgResp.StatusCode())
+	}
+
+	// Convert messages to MessageInfo
+	messages := make([]provider.MessageInfo, 0, len(*msgResp.JSON200))
+	for _, m := range *msgResp.JSON200 {
+		// Try to get message info as UserMessage first, then AssistantMessage
+		var msgID, role string
+
+		if userMsg, err := m.Info.AsUserMessage(); err == nil {
+			msgID = userMsg.Id
+			role = userMsg.Role
+		} else if assistantMsg, err := m.Info.AsAssistantMessage(); err == nil {
+			msgID = assistantMsg.Id
+			role = assistantMsg.Role
+		} else {
+			// Skip messages we can't parse
+			continue
+		}
+
+		// Concatenate all text parts
+		var content strings.Builder
+		for _, part := range m.Parts {
+			if textPart, err := part.AsTextPart(); err == nil {
+				if content.Len() > 0 {
+					content.WriteString("\n")
+				}
+				content.WriteString(textPart.Text)
+			}
+		}
+
+		messages = append(messages, provider.MessageInfo{
+			ID:      msgID,
+			Role:    role,
+			Content: content.String(),
+		})
+	}
+
+	return messages, nil
 }
 
 // Close closes the provider and cleans up resources
@@ -287,7 +390,7 @@ func (p *Provider) parseEvent(line string) (provider.AgentEvent, error) {
 		return provider.AgentEvent{}, nil
 	}
 
-        // TODO: Default should be an error instead of silent ignoring
+	// TODO: Default should be an error instead of silent ignoring
 	return provider.AgentEvent{
 		Type: provider.EventTypeStatus,
 		Data: provider.StatusData{Status: eventType},
