@@ -93,5 +93,9 @@ func (p *listPicker) Update(msg tea.Msg) (Picker, tea.Cmd) {
 }
 
 func (p *listPicker) View() tea.View {
-	return tea.NewView(p.list.View())
+	view := tea.NewView(p.list.View())
+	// Enable alternate screen buffer so picker appears fullscreen
+	// and disappears completely when closed without polluting scrollback
+	view.AltScreen = true
+	return view
 }
