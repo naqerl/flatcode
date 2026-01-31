@@ -76,9 +76,10 @@ type SessionInfo struct {
 
 // MessageInfo contains information about a message in the session history
 type MessageInfo struct {
-	ID      string
-	Role    string // "user" or "assistant"
-	Content string
+	ID       string
+	Role     string // "user" or "assistant"
+	Content  string
+	ToolName string // If not empty, this is a tool call message
 }
 
 // AgentInfo contains information about an available agent
