@@ -129,29 +129,29 @@ func (m Model) handleAgentEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 	case provider.EventTypeMessagePart:
 		return m.handleMessagePart(evt)
 
-	case provider.EventTypeMessageComplete:
-		return m, tea.Println("[LLM] [Message updated]")
-
 	case provider.EventTypeToolCall:
 		return m.handleToolCall(evt)
 
 	case provider.EventTypePermissionRequest:
 		return m.handlePermissionRequest(evt)
 
-	case provider.EventTypeDiff:
-		return m, tea.Println("[SYSTEM] [Session diff updated]")
-
 	case provider.EventTypeStatus:
 		return m.handleStatus(evt)
 
-	case provider.EventTypeSessionUpdated:
-		return m, tea.Println("[SYSTEM] [Session updated]")
-
-	case provider.EventTypeConnected:
-		return m.handleConnected(evt)
-
 	case provider.EventTypeError:
 		return m.handleError(evt)
+
+	case provider.EventTypeMessageComplete:
+		return m, nil
+
+	case provider.EventTypeDiff:
+		return m, nil
+
+	case provider.EventTypeSessionUpdated:
+		return m, nil
+
+	case provider.EventTypeConnected:
+		return m, nil
 	}
 
 	return m, nil
@@ -193,14 +193,6 @@ func (m Model) handleStatus(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	return m, tea.Println(fmt.Sprintf("[SYSTEM] [Status: %s]", data.Status))
-}
-
-func (m Model) handleConnected(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
-	data, ok := evt.Data.(provider.ConnectedData)
-	if !ok {
-		return m, tea.Println("[CLI] Connected")
-	}
-	return m, tea.Println("[CLI] " + data.Message)
 }
 
 func (m Model) handleError(evt provider.AgentEvent) (tea.Model, tea.Cmd) {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 
 	tea "charm.land/bubbletea/v2"
@@ -12,6 +13,25 @@ import (
 )
 
 func main() {
+	// Setup logging to file
+	logFilePath := os.Getenv("FLATCODE_LOG_PATH")
+	if logFilePath == "" {
+		logFilePath = "/tmp/flatcode.log"
+	}
+
+	f, err := os.OpenFile(logFilePath, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0664)
+	if err != nil {
+		slog.Error("failed to open log file", "err", err)
+		os.Exit(1)
+	}
+	defer f.Close()
+
+	handler := slog.NewJSONHandler(f, &slog.HandlerOptions{
+		Level: slog.LevelInfo,
+	})
+	logger := slog.New(handler)
+	slog.SetDefault(logger)
+
 	cfg := config.MustLoad()
 	prov := opencode.New(cfg.ServerURL)
 	model := ui.NewModel(prov)

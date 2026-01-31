@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -85,7 +84,7 @@ func (p *Provider) SendMessage(ctx context.Context, text string) error {
 
 // getOrCreateSession returns the current session or creates a new one if none exists
 func (p *Provider) getOrCreateSession(ctx context.Context) (*client.Session, error) {
-        // TODO: Session should be wrapped into own concurrency-safe type
+	// TODO: Session should be wrapped into own concurrency-safe type
 	p.sessionMu.RLock()
 	session := p.session
 	p.sessionMu.RUnlock()
@@ -178,7 +177,15 @@ func (p *Provider) subscribeToEvents() {
 				return
 			}
 			line := scanner.Text()
-			if event := p.parseEvent(line); event != nil {
+			event, err := p.parseEvent(line)
+			if err != nil {
+				p.events <- provider.AgentEvent{
+					Type: provider.EventTypeError,
+					Data: provider.ErrorData{Error: fmt.Sprintf("parsing event: %v", err)},
+				}
+				continue
+			}
+			if event.Type != "" {
 				select {
 				case p.events <- event:
 				case <-p.ctx.Done():
@@ -189,21 +196,19 @@ func (p *Provider) subscribeToEvents() {
 	}
 }
 
-// TODO: (value, err) instead of pointer should be returned
-// so the caller side can properly log the error
-func (p *Provider) parseEvent(line string) *provider.AgentEvent {
+func (p *Provider) parseEvent(line string) (provider.AgentEvent, error) {
 	if !strings.HasPrefix(line, "data: ") {
-		return nil
+		return provider.AgentEvent{}, fmt.Errorf("line does not start with 'data: '")
 	}
 
 	jsonData := strings.TrimPrefix(line, "data: ")
 	if jsonData == "" {
-		return nil
+		return provider.AgentEvent{}, fmt.Errorf("empty data after prefix")
 	}
 
 	var event map[string]any
 	if err := json.Unmarshal([]byte(jsonData), &event); err != nil {
-		return nil
+		return provider.AgentEvent{}, fmt.Errorf("unmarshaling event: %w", err)
 	}
 
 	eventType, _ := event["type"].(string)
@@ -212,78 +217,79 @@ func (p *Provider) parseEvent(line string) *provider.AgentEvent {
 	switch eventType {
 	case "message.part.updated":
 		if content, ok := properties["content"].(string); ok {
-			return &provider.AgentEvent{
+			return provider.AgentEvent{
 				Type: provider.EventTypeMessagePart,
 				Data: provider.MessagePartData{Content: content},
-			}
+			}, nil
 		}
 		if part, ok := properties["part"].(map[string]any); ok {
 			if tool, ok := part["tool"].(string); ok {
-				return &provider.AgentEvent{
+				return provider.AgentEvent{
 					Type: provider.EventTypeMessagePart,
 					Data: provider.MessagePartData{Tool: tool},
-				}
+				}, nil
 			}
 		}
 	case "message.updated":
-		return &provider.AgentEvent{
+		return provider.AgentEvent{
 			Type: provider.EventTypeMessageComplete,
 			Data: nil,
-		}
+		}, nil
 	case "message.part.added":
-		return &provider.AgentEvent{
+		return provider.AgentEvent{
 			Type: provider.EventTypeMessagePart,
 			Data: provider.MessagePartData{},
-		}
+		}, nil
 	case "session.diff":
-		return &provider.AgentEvent{
+		return provider.AgentEvent{
 			Type: provider.EventTypeDiff,
 			Data: nil,
-		}
+		}, nil
 	case "permission.asked":
 		if msg, ok := properties["message"].(string); ok {
-			return &provider.AgentEvent{
+			return provider.AgentEvent{
 				Type: provider.EventTypePermissionRequest,
 				Data: provider.PermissionRequestData{Message: msg},
-			}
+			}, nil
 		}
 	case "tool.execute":
 		if name, ok := properties["name"].(string); ok {
-			return &provider.AgentEvent{
+			return provider.AgentEvent{
 				Type: provider.EventTypeToolCall,
 				Data: provider.ToolCallData{Name: name},
-			}
+			}, nil
 		}
 	case "agent.cycle":
-		return &provider.AgentEvent{
+		return provider.AgentEvent{
 			Type: provider.EventTypeStatus,
 			Data: provider.StatusData{Status: "Agent cycle"},
-		}
+		}, nil
 	case "session.status":
 		if status, ok := properties["status"].(map[string]any); ok {
 			if statusType, ok := status["type"].(string); ok {
-				return &provider.AgentEvent{
+				return provider.AgentEvent{
 					Type: provider.EventTypeStatus,
 					Data: provider.StatusData{Status: statusType},
-				}
+				}, nil
 			}
 		}
 	case "session.updated":
-		return &provider.AgentEvent{
+		return provider.AgentEvent{
 			Type: provider.EventTypeSessionUpdated,
 			Data: nil,
-		}
+		}, nil
 	case "server.connected":
-		return &provider.AgentEvent{
+		return provider.AgentEvent{
 			Type: provider.EventTypeConnected,
 			Data: provider.ConnectedData{Message: "Server connected"},
-		}
+		}, nil
 	case "server.heartbeat", "file.watcher.updated":
-		return nil
+		return provider.AgentEvent{}, nil
 	}
 
-	return &provider.AgentEvent{
+        // TODO: Default should be an error instead of silent ignoring
+	return provider.AgentEvent{
 		Type: provider.EventTypeStatus,
 		Data: provider.StatusData{Status: eventType},
-	}
+	}, nil
 }
