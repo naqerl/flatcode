@@ -10,6 +10,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"github.com/ai-shift/flatcode/internal/provider"
+	"github.com/ai-shift/flatcode/internal/ui/markdown"
 	"github.com/ai-shift/flatcode/internal/ui/picker"
 	"github.com/ai-shift/flatcode/internal/ui/theme"
 )
@@ -45,21 +46,22 @@ func (m modelPickerItem) ID() string {
 
 // Model represents the TUI application state
 type Model struct {
-	input        textinput.Model
-	width        int
-	height       int
-	provider     provider.AgentProvider
-	ctx          context.Context
-	cancel       context.CancelFunc
-	picker       picker.Picker
-	showPicker   bool
-	pickerType   string              // "session", "agent", or "model"
-	ctrlXPressed bool                // Tracks if Ctrl+X was pressed
-	currentAgent string              // Current agent name
-	defaultAgent string              // Default agent name (for placeholder)
-	currentModel *provider.ModelInfo // Current model info
-	spinner      spinner.Model       // Spinner for loading animation
-	isProcessing bool                // Track if waiting for response
+	input            textinput.Model
+	width            int
+	height           int
+	provider         provider.AgentProvider
+	ctx              context.Context
+	cancel           context.CancelFunc
+	picker           picker.Picker
+	showPicker       bool
+	pickerType       string              // "session", "agent", or "model"
+	ctrlXPressed     bool                // Tracks if Ctrl+X was pressed
+	currentAgent     string              // Current agent name
+	defaultAgent     string              // Default agent name (for placeholder)
+	currentModel     *provider.ModelInfo // Current model info
+	spinner          spinner.Model       // Spinner for loading animation
+	isProcessing     bool                // Track if waiting for response
+	markdownRenderer *markdown.Renderer  // Markdown renderer for LLM responses
 }
 
 // NewModel creates a new TUI model
@@ -77,17 +79,24 @@ func NewModel(p provider.AgentProvider) Model {
 	sp := spinner.New()
 	sp.Spinner = spinner.Dot
 
+	// Initialize markdown renderer
+	renderer, err := markdown.NewRenderer()
+	if err != nil {
+		slog.Error("failed to create markdown renderer", "error", err)
+	}
+
 	m := Model{
-		input:        ti,
-		width:        80,
-		height:       24,
-		provider:     p,
-		ctx:          ctx,
-		cancel:       cancel,
-		defaultAgent: "default",
-		currentAgent: "default",
-		spinner:      sp,
-		isProcessing: false,
+		input:            ti,
+		width:            80,
+		height:           24,
+		provider:         p,
+		ctx:              ctx,
+		cancel:           cancel,
+		defaultAgent:     "default",
+		currentAgent:     "default",
+		spinner:          sp,
+		isProcessing:     false,
+		markdownRenderer: renderer,
 	}
 	return m
 }
@@ -208,17 +217,9 @@ func (m Model) setSession(sessionID string, newSessionTitle string) (tea.Model, 
 				"role", msg.Role,
 			)
 		}
-		if msg.Role == "user" {
-			header := theme.Styles.UserHeader.Render("[YOU]")
-			cmds = append(cmds, tea.Println(fmt.Sprintf("%s %s", header, msg.Content)))
-		} else if msg.ToolName != "" {
-			// Tool call message - use tool header style
-			header := theme.Styles.ToolHeader.Render(fmt.Sprintf("[tool:%s]", msg.ToolName))
-			cmds = append(cmds, tea.Println(fmt.Sprintf("%s %s", header, msg.Content)))
-		} else {
-			header := theme.Styles.LLMHeader.Render(fmt.Sprintf("[%s]", m.getAgentLabel()))
-			cmds = append(cmds, tea.Println(fmt.Sprintf("%s %s", header, msg.Content)))
-		}
+
+		_, cmd := m.renderMessage(msg.Role, msg.Content, msg.ToolName)
+		cmds = append(cmds, cmd)
 	}
 
 	return m, tea.Batch(cmds...)
@@ -508,16 +509,38 @@ func (m Model) handleMessageComplete(evt provider.AgentEvent) (tea.Model, tea.Cm
 	if !ok {
 		return m, nil
 	}
-	agentLabel := m.getAgentLabel()
+
 	if data.Content != "" {
-		header := theme.Styles.LLMHeader.Render(fmt.Sprintf("[%s]", agentLabel))
-		return m, tea.Println(fmt.Sprintf("%s %s", header, data.Content))
+		_, cmd := m.renderMessage("assistant", data.Content, "")
+		return m, cmd
 	}
+
 	if data.Tool != "" {
-		header := theme.Styles.LLMHeader.Render(fmt.Sprintf("[%s]", agentLabel))
-		return m, tea.Println(fmt.Sprintf("%s [Tool: %s]", header, data.Tool))
+		_, cmd := m.renderMessage("assistant", "", data.Tool)
+		return m, cmd
 	}
+
 	return m, nil
+}
+
+// renderMessage renders a single message with appropriate header and formatting
+func (m Model) renderMessage(role string, content string, toolName string) (string, tea.Cmd) {
+	switch role {
+	case "user":
+		header := theme.Styles.UserHeader.Render("[YOU]")
+		return fmt.Sprintf("%s %s", header, content), tea.Println(fmt.Sprintf("%s %s", header, content))
+	case "assistant":
+		agentLabel := m.getAgentLabel()
+		if toolName != "" {
+			header := theme.Styles.ToolHeader.Render(fmt.Sprintf("[tool:%s]", toolName))
+			return fmt.Sprintf("%s %s", header, content), tea.Println(fmt.Sprintf("%s %s", header, content))
+		}
+		header := theme.Styles.LLMHeader.Render(fmt.Sprintf("[%s]", agentLabel))
+		renderedContent := m.renderMarkdown(content)
+		return fmt.Sprintf("%s\n%s", header, renderedContent), tea.Println(fmt.Sprintf("%s\n%s", header, renderedContent))
+	default:
+		return content, tea.Println(content)
+	}
 }
 
 func (m Model) handleStatusEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
@@ -612,4 +635,17 @@ func (m Model) renderStatusLine() string {
 
 	// Style with theme and ensure full width
 	return theme.Styles.StatusLine.Width(m.width).Render(statusText)
+}
+
+// renderMarkdown renders markdown content to styled terminal output
+func (m Model) renderMarkdown(content string) string {
+	if m.markdownRenderer == nil {
+		return content
+	}
+	rendered, err := m.markdownRenderer.Render(content)
+	if err != nil {
+		slog.Error("failed to render markdown", "error", err)
+		return content
+	}
+	return rendered
 }
