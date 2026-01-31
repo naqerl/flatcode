@@ -20,6 +20,8 @@ type Provider struct {
 	client    *client.ClientWithResponses
 	session   *client.Session
 	sessionMu sync.RWMutex // Protects session field
+	agent     *provider.AgentInfo
+	agentMu   sync.RWMutex // Protects agent field
 	events    chan provider.AgentEvent
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -249,6 +251,86 @@ func (p *Provider) Close() error {
 		p.cancel()
 	}
 	p.wg.Wait()
+	return nil
+}
+
+// Agent returns the current agent info
+func (p *Provider) Agent() *provider.AgentInfo {
+	p.agentMu.RLock()
+	defer p.agentMu.RUnlock()
+
+	if p.agent == nil {
+		return nil
+	}
+	return &provider.AgentInfo{
+		Name:        p.agent.Name,
+		Description: p.agent.Description,
+		Color:       p.agent.Color,
+	}
+}
+
+// ListAgents returns all available agents
+func (p *Provider) ListAgents(ctx context.Context) ([]provider.AgentInfo, error) {
+	if p.client == nil {
+		return nil, fmt.Errorf("client not ready")
+	}
+
+	resp, err := p.client.AppAgentsWithResponse(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("listing agents: %w", err)
+	}
+
+	if resp.JSON200 == nil {
+		return nil, fmt.Errorf("failed to list agents: status %d", resp.StatusCode())
+	}
+
+	agents := make([]provider.AgentInfo, 0)
+	for _, a := range *resp.JSON200 {
+		// Skip hidden agents
+		if a.Hidden != nil && *a.Hidden {
+			continue
+		}
+
+		agentInfo := provider.AgentInfo{
+			Name: a.Name,
+		}
+		if a.Description != nil {
+			agentInfo.Description = *a.Description
+		}
+		if a.Color != nil {
+			agentInfo.Color = *a.Color
+		}
+		agents = append(agents, agentInfo)
+	}
+
+	return agents, nil
+}
+
+// SetAgent switches to an agent by name
+func (p *Provider) SetAgent(ctx context.Context, agentName string) error {
+	// List all agents to validate the agent exists
+	agents, err := p.ListAgents(ctx)
+	if err != nil {
+		return fmt.Errorf("listing agents: %w", err)
+	}
+
+	var selectedAgent *provider.AgentInfo
+	for _, a := range agents {
+		if a.Name == agentName {
+			selectedAgent = &a
+			break
+		}
+	}
+
+	if selectedAgent == nil {
+		return fmt.Errorf("agent not found: %s", agentName)
+	}
+
+	// Update the current agent
+	p.agentMu.Lock()
+	p.agent = selectedAgent
+	p.agentMu.Unlock()
+
 	return nil
 }
 
