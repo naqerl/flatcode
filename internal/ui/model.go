@@ -248,7 +248,7 @@ func (m Model) setSession(sessionID string, newSessionTitle string) (tea.Model, 
 			)
 		}
 
-		_, cmd := m.renderMessage(msg.Role, msg.Content, msg.ToolName)
+		_, cmd := m.renderMessage(msg.Role, msg.Content, msg.ToolName, msg.Agent)
 		cmds = append(cmds, cmd)
 
 		// Render any diffs associated with this message
@@ -260,11 +260,14 @@ func (m Model) setSession(sessionID string, newSessionTitle string) (tea.Model, 
 					continue
 				}
 
-				// Format: [build] patch <filepath> stats
-				header := theme.Styles.LLMHeader.Render("[build]")
+				// Use agent from message or default to "build"
+				author := msg.Agent
+				if author == "" {
+					author = "build"
+				}
 				patchInfo := fmt.Sprintf("patch %s +%d/-%d", fileDiff.File, fileDiff.Additions, fileDiff.Deletions)
-				output := fmt.Sprintf("%s %s\n%s", header, patchInfo, renderedDiff)
-				cmds = append(cmds, tea.Println(output))
+				fullContent := fmt.Sprintf("%s\n%s", patchInfo, renderedDiff)
+				cmds = append(cmds, m.PrintMessage(author, fullContent))
 			}
 		}
 	}
@@ -387,9 +390,8 @@ func (m Model) handleEnter() (tea.Model, tea.Cmd) {
 	// Set processing state to show spinner
 	m.isProcessing = true
 
-	header := theme.Styles.UserHeader.Render("[YOU]")
 	return m, tea.Batch(
-		tea.Println(fmt.Sprintf("%s %s", header, content)),
+		m.PrintMessage("YOU", content),
 		m.spinner.Tick,
 	)
 }
@@ -623,12 +625,12 @@ func (m Model) handleMessageComplete(evt provider.AgentEvent) (tea.Model, tea.Cm
 	}
 
 	if data.Content != "" {
-		_, cmd := m.renderMessage("assistant", data.Content, "")
+		_, cmd := m.renderMessage("assistant", data.Content, "", data.Agent)
 		return m, cmd
 	}
 
 	if data.Tool != "" {
-		_, cmd := m.renderMessage("assistant", "", data.Tool)
+		_, cmd := m.renderMessage("assistant", "", data.Tool, data.Agent)
 		return m, cmd
 	}
 
@@ -652,13 +654,14 @@ func (m Model) handleDiffEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 			renderedDiff = fmt.Sprintf("--- %s\n+++ %s\n", fileDiff.File, fileDiff.File)
 		}
 
-		// Format: [build] patch <filepath> stats
-		header := theme.Styles.LLMHeader.Render("[build]")
+		// Use current agent or default to "build"
+		author := m.getAgentLabel()
+		if author == "" {
+			author = "build"
+		}
 		patchInfo := fmt.Sprintf("patch %s +%d/-%d", fileDiff.File, fileDiff.Additions, fileDiff.Deletions)
-
-		// Combine and print
-		output := fmt.Sprintf("%s %s\n%s", header, patchInfo, renderedDiff)
-		cmds = append(cmds, tea.Println(output))
+		fullContent := fmt.Sprintf("%s\n%s", patchInfo, renderedDiff)
+		cmds = append(cmds, m.PrintMessage(author, fullContent))
 	}
 
 	return m, tea.Batch(cmds...)
@@ -670,8 +673,7 @@ func (m Model) handleCommandStart(evt provider.AgentEvent) (tea.Model, tea.Cmd) 
 		return m, nil
 	}
 
-	header := theme.Styles.ToolHeader.Render("[command]")
-	return m, tea.Println(fmt.Sprintf("%s /%s", header, data.Command))
+	return m, m.PrintMessage("command", fmt.Sprintf("/%s", data.Command))
 }
 
 func (m Model) handleCommandComplete(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
@@ -687,22 +689,39 @@ func (m Model) handleCommandComplete(evt provider.AgentEvent) (tea.Model, tea.Cm
 	return m, tea.Println(fmt.Sprintf("[CLI] Command /%s executed successfully", data.Command))
 }
 
+// PrintMessage prints a message with an author header using consistent coloring
+// Format: [<author>] <content>
+func (m Model) PrintMessage(author string, content string) tea.Cmd {
+	headerColor := theme.ToColor(author)
+	headerStyle := lipgloss.NewStyle().Foreground(headerColor).Bold(true)
+	header := headerStyle.Render(fmt.Sprintf("[%s]", author))
+	return tea.Println(fmt.Sprintf("%s %s", header, content))
+}
+
 // renderMessage renders a single message with appropriate header and formatting
-func (m Model) renderMessage(role string, content string, toolName string) (string, tea.Cmd) {
+func (m Model) renderMessage(role string, content string, toolName string, agent string) (string, tea.Cmd) {
 	switch role {
 	case "user":
-		header := theme.Styles.UserHeader.Render("[YOU]")
 		renderedContent := m.renderMarkdown(content)
-		return fmt.Sprintf("%s %s", header, renderedContent), tea.Println(fmt.Sprintf("%s %s", header, renderedContent))
+		cmd := m.PrintMessage("YOU", renderedContent)
+		return fmt.Sprintf("[YOU] %s", content), cmd
 	case "assistant":
-		agentLabel := m.getAgentLabel()
-		if toolName != "" {
-			header := theme.Styles.ToolHeader.Render(fmt.Sprintf("[tool:%s]", toolName))
-			return fmt.Sprintf("%s %s", header, content), tea.Println(fmt.Sprintf("%s %s", header, content))
+		// Use provided agent or fall back to current agent
+		author := agent
+		if author == "" {
+			author = m.getAgentLabel()
 		}
-		header := theme.Styles.LLMHeader.Render(fmt.Sprintf("[%s]", agentLabel))
+
+		if toolName != "" {
+			// Tool name goes in content, not author
+			toolContent := fmt.Sprintf("tool:%s %s", toolName, content)
+			cmd := m.PrintMessage(author, toolContent)
+			return fmt.Sprintf("[%s] %s", author, toolContent), cmd
+		}
+
 		renderedContent := m.renderMarkdown(content)
-		return fmt.Sprintf("%s %s", header, renderedContent), tea.Println(fmt.Sprintf("%s %s", header, renderedContent))
+		cmd := m.PrintMessage(author, renderedContent)
+		return fmt.Sprintf("[%s] %s", author, content), cmd
 	default:
 		return content, tea.Println(content)
 	}
@@ -750,8 +769,10 @@ func (m Model) renderStatusLine() string {
 
 	// Build left parts - each with status background
 	var leftParts []string
-	// Agent with LLM color + status background
-	agentPart := theme.Styles.StatusAgent.Render(fmt.Sprintf("[%s]", agentName))
+	// Agent with consistent color from ToColor + status background
+	agentColor := theme.ToColor(agentName)
+	agentStyle := lipgloss.NewStyle().Foreground(agentColor).Background(theme.Colors.StatusBackground).Bold(true)
+	agentPart := agentStyle.Render(fmt.Sprintf("[%s]", agentName))
 	leftParts = append(leftParts, agentPart)
 
 	if m.currentModel != nil {
