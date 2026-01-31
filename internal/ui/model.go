@@ -55,6 +55,20 @@ func (c commandPickerItem) Title() string       { return c.command.Name }
 func (c commandPickerItem) Description() string { return c.command.Description }
 func (c commandPickerItem) ID() string          { return c.command.Name }
 
+// PermissionState represents the current permission request state
+type PermissionState struct {
+	Request provider.PermissionRequestData
+	Active  bool
+}
+
+// QuestionState represents the current question being asked
+type QuestionState struct {
+	Data      provider.QuestionAskedData
+	Active    bool
+	Dismissed bool   // Track if question was dismissed
+	MessageID string // Track which message this question is for
+}
+
 // Model represents the TUI application state
 type Model struct {
 	input            textinput.Model
@@ -75,6 +89,9 @@ type Model struct {
 	markdownRenderer *markdown.Renderer     // Markdown renderer for LLM responses
 	diffRenderer     diff.Renderer          // Diff renderer for patches and diffs
 	commands         []provider.CommandInfo // Available slash commands from opencode
+	permission       *PermissionState       // Current permission request state
+	renderedTools    map[string]bool        // Track rendered tool calls to avoid duplicates
+	question         *QuestionState         // Current question being asked
 }
 
 // NewModel creates a new TUI model
@@ -114,6 +131,7 @@ func NewModel(p provider.AgentProvider) Model {
 		isProcessing:     false,
 		markdownRenderer: renderer,
 		diffRenderer:     diffRenderer,
+		renderedTools:    make(map[string]bool),
 	}
 	return m
 }
@@ -148,6 +166,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// Handle picker mode
 	if m.showPicker {
 		return m.handlePickerUpdate(msg)
+	}
+
+	// Handle permission request mode
+	if m.permission != nil && m.permission.Active {
+		return m.handlePermissionUpdate(msg)
+	}
+
+	// Handle question mode
+	if m.question != nil && m.question.Active {
+		return m.handleQuestionUpdate(msg)
 	}
 
 	var cmd tea.Cmd
@@ -216,6 +244,81 @@ func (m Model) handlePickerUpdate(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	return m, cmd
+}
+
+func (m Model) handlePermissionUpdate(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
+		switch msg.String() {
+		case "o", "O":
+			// Allow once
+			if m.permission != nil {
+				permID := m.permission.Request.PermissionID
+				go func() {
+					err := m.provider.RespondToPermission(m.ctx, permID, "once")
+					if err != nil {
+						slog.Error("failed to respond to permission", "error", err)
+					}
+				}()
+				m.permission = nil
+			}
+			return m, nil
+		case "a", "A":
+			// Allow always
+			if m.permission != nil {
+				permID := m.permission.Request.PermissionID
+				go func() {
+					err := m.provider.RespondToPermission(m.ctx, permID, "always")
+					if err != nil {
+						slog.Error("failed to respond to permission", "error", err)
+					}
+				}()
+				m.permission = nil
+			}
+			return m, nil
+		case "n", "N", "esc":
+			// Deny/reject
+			if m.permission != nil {
+				permID := m.permission.Request.PermissionID
+				go func() {
+					err := m.provider.RespondToPermission(m.ctx, permID, "reject")
+					if err != nil {
+						slog.Error("failed to respond to permission", "error", err)
+					}
+				}()
+				m.permission = nil
+			}
+			return m, nil
+		}
+	}
+	return m, nil
+}
+
+func (m Model) handleQuestionUpdate(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
+		switch msg.String() {
+		case "y", "Y":
+			// User selected Yes - allow the tool to proceed
+			if m.question != nil {
+				slog.Debug("user answered Yes to question", "question_id", m.question.Data.QuestionID)
+				// Clear the question state completely for Yes
+				m.question = nil
+			}
+			return m, nil
+		case "n", "N", "esc":
+			// User selected No - tool will fail automatically
+			if m.question != nil {
+				slog.Debug("user answered No to question", "question_id", m.question.Data.QuestionID)
+				// Mark as dismissed but keep the message ID to suppress subsequent tools
+				m.question.Dismissed = true
+				m.question.Active = false
+				m.question.MessageID = m.question.Data.Tool.MessageID
+			}
+			return m, nil
+		}
+	}
+	return m, nil
 }
 
 func (m Model) setSession(sessionID string, newSessionTitle string) (tea.Model, tea.Cmd) {
@@ -581,10 +684,57 @@ func (m Model) getAgentLabel() string {
 func (m Model) handleAgentEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 	switch evt.Type {
 	case provider.EventTypeMessagePart:
+		data, ok := evt.Data.(provider.MessagePartData)
+		if ok && data.Tool != "" {
+			// Check if this tool call was already rendered
+			if m.renderedTools[data.PartID] {
+				return m, nil
+			}
+			// Check if this tool belongs to a dismissed question
+			if m.question != nil && m.question.Dismissed && m.question.MessageID == data.MessageID {
+				slog.Debug("suppressing tool from dismissed question", "tool", data.Tool, "message_id", data.MessageID)
+				return m, nil
+			}
+			// Mark as rendered
+			m.renderedTools[data.PartID] = true
+			// Build tool display content
+			var toolContent strings.Builder
+			toolContent.WriteString(data.Tool)
+			if data.ToolDetails != "" {
+				toolContent.WriteString(" | ")
+				toolContent.WriteString(data.ToolDetails)
+			}
+			// Render tool call immediately
+			var cmds []tea.Cmd
+			_, cmd := m.renderMessage("assistant", "", toolContent.String(), data.Agent)
+			cmds = append(cmds, cmd)
+
+			// Render diffs for edit tools
+			if len(data.Diffs) > 0 {
+				for _, diffData := range data.Diffs {
+					for _, fileDiff := range diffData.Files {
+						renderedDiff, err := m.diffRenderer.RenderDiff(fileDiff.Before, fileDiff.After, fileDiff.File)
+						if err != nil {
+							slog.Error("failed to render diff", "error", err, "file", fileDiff.File)
+							renderedDiff = fmt.Sprintf("--- %s\n+++ %s\n", fileDiff.File, fileDiff.File)
+						}
+						author := data.Agent
+						if author == "" {
+							author = m.getAgentLabel()
+						}
+						cmds = append(cmds, m.PrintMessage(author, renderedDiff))
+					}
+				}
+			}
+			return m, tea.Batch(cmds...)
+		}
 		return m, nil
 
 	case provider.EventTypePermissionRequest:
-		return m, nil
+		return m.handlePermissionRequest(evt)
+
+	case provider.EventTypeQuestionAsked:
+		return m.handleQuestionAsked(evt)
 
 	case provider.EventTypeToolCall:
 		return m, nil
@@ -599,7 +749,8 @@ func (m Model) handleAgentEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 		return m.handleMessageComplete(evt)
 
 	case provider.EventTypeDiff:
-		return m.handleDiffEvent(evt)
+		// Ignore session.diff events - file changes are already shown via patch parts in messages
+		return m, nil
 
 	case provider.EventTypeSessionUpdated:
 		return m, nil
@@ -614,6 +765,41 @@ func (m Model) handleAgentEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 	case provider.EventTypeCommandComplete:
 		return m.handleCommandComplete(evt)
 	}
+
+	return m, nil
+}
+
+func (m Model) handlePermissionRequest(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
+	data, ok := evt.Data.(provider.PermissionRequestData)
+	if !ok {
+		return m, nil
+	}
+
+	// Store the permission request
+	m.permission = &PermissionState{
+		Request: data,
+		Active:  true,
+	}
+
+	return m, nil
+}
+
+func (m Model) handleQuestionAsked(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
+	data, ok := evt.Data.(provider.QuestionAskedData)
+	if !ok {
+		slog.Error("handleQuestionAsked: failed to cast event data")
+		return m, nil
+	}
+
+	slog.Debug("handleQuestionAsked: received question", "question_id", data.QuestionID, "question", data.Question, "tool_message_id", data.Tool.MessageID)
+
+	// Store the question
+	m.question = &QuestionState{
+		Data:   data,
+		Active: true,
+	}
+
+	slog.Debug("handleQuestionAsked: question stored", "active", m.question.Active)
 
 	return m, nil
 }
@@ -646,6 +832,11 @@ func (m Model) handleDiffEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
 	for _, fileDiff := range data.Files {
+		// Skip empty diffs (no actual changes)
+		if fileDiff.Additions == 0 && fileDiff.Deletions == 0 {
+			continue
+		}
+
 		// Render the diff using delta
 		renderedDiff, err := m.diffRenderer.RenderDiff(fileDiff.Before, fileDiff.After, fileDiff.File)
 		if err != nil {
@@ -696,6 +887,9 @@ func (m Model) PrintMessage(author string, content string) tea.Cmd {
 
 // renderMessage renders a single message with appropriate header and formatting
 func (m Model) renderMessage(role string, content string, toolName string, agent string) (string, tea.Cmd) {
+	// Trim trailing whitespace from content
+	content = strings.TrimRight(content, "\n\t ")
+
 	switch role {
 	case "user":
 		renderedContent := m.renderMarkdown(content)
@@ -746,6 +940,16 @@ func (m Model) View() tea.View {
 		return m.picker.View()
 	}
 
+	// Show permission dialog if active
+	if m.permission != nil && m.permission.Active {
+		return m.renderPermissionDialog()
+	}
+
+	// Show question dialog if active
+	if m.question != nil && m.question.Active {
+		return m.renderQuestionDialog()
+	}
+
 	// Build the view with input and status line
 	var view strings.Builder
 	view.WriteString(m.input.View())
@@ -753,6 +957,108 @@ func (m Model) View() tea.View {
 	view.WriteString(m.renderStatusLine())
 
 	return tea.NewView(view.String())
+}
+
+// renderPermissionDialog renders a modal dialog for permission requests
+func (m Model) renderPermissionDialog() tea.View {
+	var dialog strings.Builder
+
+	// Title
+	titleStyle := lipgloss.NewStyle().
+		Bold(true).
+		Foreground(theme.Colors.PickerTitleBg).
+		MarginBottom(1)
+	dialog.WriteString(titleStyle.Render("Permission Request"))
+	dialog.WriteString("\n\n")
+
+	// Permission details
+	req := m.permission.Request
+	contentStyle := lipgloss.NewStyle().
+		Width(m.width - 4).
+		MarginLeft(2)
+
+	dialog.WriteString(contentStyle.Render(fmt.Sprintf("Permission: %s", req.Permission)))
+	dialog.WriteString("\n")
+
+	if len(req.Patterns) > 0 {
+		dialog.WriteString(contentStyle.Render(fmt.Sprintf("Patterns: %s", strings.Join(req.Patterns, ", "))))
+		dialog.WriteString("\n")
+	}
+
+	dialog.WriteString("\n")
+
+	// Options
+	optionStyle := lipgloss.NewStyle().
+		MarginLeft(2)
+	onceStyle := lipgloss.NewStyle().
+		Foreground(lipgloss.Color("#00FF00")).
+		Bold(true)
+	alwaysStyle := lipgloss.NewStyle().
+		Foreground(lipgloss.Color("#0088FF")).
+		Bold(true)
+	denyStyle := lipgloss.NewStyle().
+		Foreground(lipgloss.Color("#FF0000")).
+		Bold(true)
+
+	dialog.WriteString(optionStyle.Render(fmt.Sprintf("[%s] Allow Once  [%s] Allow Always  [%s] Deny", onceStyle.Render("O"), alwaysStyle.Render("A"), denyStyle.Render("N"))))
+
+	return tea.NewView(dialog.String())
+}
+
+// renderQuestionDialog renders a modal dialog for questions
+func (m Model) renderQuestionDialog() tea.View {
+	var dialog strings.Builder
+
+	// Title
+	titleStyle := lipgloss.NewStyle().
+		Bold(true).
+		Foreground(theme.Colors.PickerTitleBg).
+		MarginBottom(1)
+	header := m.question.Data.Header
+	if header == "" {
+		header = "Question"
+	}
+	dialog.WriteString(titleStyle.Render(header))
+	dialog.WriteString("\n\n")
+
+	// Question text
+	contentStyle := lipgloss.NewStyle().
+		Width(m.width - 4).
+		MarginLeft(2)
+	dialog.WriteString(contentStyle.Render(m.question.Data.Question))
+	dialog.WriteString("\n\n")
+
+	// Options
+	optionStyle := lipgloss.NewStyle().
+		MarginLeft(2)
+	yesStyle := lipgloss.NewStyle().
+		Foreground(lipgloss.Color("#00FF00")).
+		Bold(true)
+	noStyle := lipgloss.NewStyle().
+		Foreground(lipgloss.Color("#FF0000")).
+		Bold(true)
+
+	// Build options string based on available options
+	var options []string
+	for _, opt := range m.question.Data.Options {
+		switch opt.Label {
+		case "Yes":
+			options = append(options, fmt.Sprintf("[%s] %s", yesStyle.Render("Y"), opt.Description))
+		case "No":
+			options = append(options, fmt.Sprintf("[%s] %s", noStyle.Render("N"), opt.Description))
+		default:
+			options = append(options, fmt.Sprintf("%s: %s", opt.Label, opt.Description))
+		}
+	}
+
+	if len(options) > 0 {
+		dialog.WriteString(optionStyle.Render(strings.Join(options, "  ")))
+	} else {
+		// Default Yes/No if no options provided
+		dialog.WriteString(optionStyle.Render(fmt.Sprintf("[%s] Yes  [%s] No", yesStyle.Render("Y"), noStyle.Render("N"))))
+	}
+
+	return tea.NewView(dialog.String())
 }
 
 // renderStatusLine renders the status line at the bottom, taking full terminal width
@@ -773,7 +1079,7 @@ func (m Model) renderStatusLine() string {
 
 	if m.currentModel != nil {
 		// Model with default status foreground + status background
-		modelPart := theme.Styles.StatusLine.Render(fmt.Sprintf("model:%s", m.currentModel.ModelID))
+		modelPart := theme.Styles.StatusLine.Render(fmt.Sprintf("%s", m.currentModel.ModelID))
 		leftParts = append(leftParts, modelPart)
 	}
 
@@ -821,6 +1127,6 @@ func (m Model) renderMarkdown(content string) string {
 		slog.Error("failed to render markdown", "error", err)
 		return content
 	}
-	// Only trim leading whitespace, preserve internal formatting
-	return strings.TrimLeft(rendered, " \n\r\t")
+	// Trim leading and trailing whitespace, preserve internal formatting
+	return strings.TrimSpace(rendered)
 }
