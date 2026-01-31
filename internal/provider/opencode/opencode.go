@@ -22,6 +22,8 @@ type Provider struct {
 	sessionMu sync.RWMutex // Protects session field
 	agent     *provider.AgentInfo
 	agentMu   sync.RWMutex // Protects agent field
+	model     *provider.ModelInfo
+	modelMu   sync.RWMutex // Protects model field
 	events    chan provider.AgentEvent
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -331,7 +333,102 @@ func (p *Provider) SetAgent(ctx context.Context, agentName string) error {
 	p.agent = selectedAgent
 	p.agentMu.Unlock()
 
+	// Clear the current model when switching agents
+	p.modelMu.Lock()
+	p.model = nil
+	p.modelMu.Unlock()
+
 	return nil
+}
+
+// ListModels returns all available models from authenticated (connected) providers
+func (p *Provider) ListModels(ctx context.Context) ([]provider.ModelInfo, error) {
+	if p.client == nil {
+		return nil, fmt.Errorf("client not ready")
+	}
+
+	resp, err := p.client.ProviderListWithResponse(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("listing providers: %w", err)
+	}
+
+	if resp.JSON200 == nil {
+		return nil, fmt.Errorf("failed to list providers: status %d", resp.StatusCode())
+	}
+
+	// Build a set of connected (authenticated) provider IDs
+	connectedProviders := make(map[string]bool)
+	for _, providerID := range resp.JSON200.Connected {
+		connectedProviders[providerID] = true
+	}
+
+	models := make([]provider.ModelInfo, 0)
+	for _, providerData := range resp.JSON200.All {
+		providerID := providerData.Id
+		// Only include models from authenticated providers
+		if !connectedProviders[providerID] {
+			continue
+		}
+		providerName := providerData.Name
+		for modelID, modelData := range providerData.Models {
+			modelName := modelData.Id
+			if modelData.Name != "" {
+				modelName = modelData.Name
+			}
+			models = append(models, provider.ModelInfo{
+				ModelID:      modelID,
+				ProviderID:   providerID,
+				Name:         modelName,
+				ProviderName: providerName,
+			})
+		}
+	}
+
+	return models, nil
+}
+
+// SetModel switches to a model by provider/model slug
+func (p *Provider) SetModel(ctx context.Context, providerID, modelID string) error {
+	// List all models to validate the model exists
+	models, err := p.ListModels(ctx)
+	if err != nil {
+		return fmt.Errorf("listing models: %w", err)
+	}
+
+	var selectedModel *provider.ModelInfo
+	for _, m := range models {
+		if m.ProviderID == providerID && m.ModelID == modelID {
+			selectedModel = &m
+			break
+		}
+	}
+
+	if selectedModel == nil {
+		return fmt.Errorf("model not found: %s/%s", providerID, modelID)
+	}
+
+	// Update the current model
+	p.modelMu.Lock()
+	p.model = selectedModel
+	p.modelMu.Unlock()
+
+	return nil
+}
+
+// CurrentModel returns the currently selected model
+func (p *Provider) CurrentModel() *provider.ModelInfo {
+	p.modelMu.RLock()
+	defer p.modelMu.RUnlock()
+
+	if p.model == nil {
+		return nil
+	}
+	return &provider.ModelInfo{
+		ModelID:      p.model.ModelID,
+		ProviderID:   p.model.ProviderID,
+		Name:         p.model.Name,
+		ProviderName: p.model.ProviderName,
+	}
 }
 
 func (p *Provider) subscribeToEvents() {
