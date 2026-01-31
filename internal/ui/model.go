@@ -79,25 +79,23 @@ type Model struct {
 	cancel           context.CancelFunc
 	picker           picker.Picker
 	showPicker       bool
-	pickerType       string                 // "session", "agent", "model", or "command"
-	ctrlXPressed     bool                   // Tracks if Ctrl+X was pressed
-	currentAgent     string                 // Current agent name
-	defaultAgent     string                 // Default agent name (for placeholder)
-	currentModel     *provider.ModelInfo    // Current model info
-	spinner          spinner.Model          // Spinner for loading animation
-	isProcessing     bool                   // Track if waiting for response
-	markdownRenderer *markdown.Renderer     // Markdown renderer for LLM responses
-	diffRenderer     diff.Renderer          // Diff renderer for patches and diffs
-	commands         []provider.CommandInfo // Available slash commands from opencode
-	permission       *PermissionState       // Current permission request state
-	renderedTools    map[string]bool        // Track rendered tool calls to avoid duplicates
-	question         *QuestionState         // Current question being asked
+	pickerType       string              // "session", "agent", "model", or "command"
+	ctrlXPressed     bool                // Tracks if Ctrl+X was pressed
+	currentAgent     string              // Current agent name
+	currentModel     *provider.ModelInfo // Current model info
+	spinner          spinner.Model       // Spinner for loading animation
+	isProcessing     bool                // Track if waiting for response
+	markdownRenderer *markdown.Renderer  // Markdown renderer for LLM responses
+	diffRenderer     diff.Renderer       // Diff renderer for patches and diffs
+	permission       *PermissionState    // Current permission request state
+	question         *QuestionState      // Current question being asked
 }
 
 // NewModel creates a new TUI model
 // TODO: Accept context as an argumnthere instead of using backgroun
-// TODO: Remove Model suffix from the func's name
-func NewModel(p provider.AgentProvider) Model {
+// NewModel creates a new TUI model with the given provider and optional diff renderer type.
+// diffRendererType can be "delta", "native", or "" for auto-detection.
+func NewModel(p provider.AgentProvider, diffRendererType string) Model {
 	ti := textinput.New()
 	ti.Placeholder = "Your prompt..."
 	ti.Prompt = "> "
@@ -116,7 +114,12 @@ func NewModel(p provider.AgentProvider) Model {
 	}
 
 	// Initialize diff renderer
-	diffRenderer := diff.New()
+	diffRenderer, err := diff.New(diffRendererType)
+	if err != nil {
+		slog.Error("failed to create diff renderer", "error", err)
+		// Fallback to native renderer
+		diffRenderer, _ = diff.New("native")
+	}
 
 	m := Model{
 		input:            ti,
@@ -125,13 +128,11 @@ func NewModel(p provider.AgentProvider) Model {
 		provider:         p,
 		ctx:              ctx,
 		cancel:           cancel,
-		defaultAgent:     "default",
 		currentAgent:     "default",
 		spinner:          sp,
 		isProcessing:     false,
 		markdownRenderer: renderer,
 		diffRenderer:     diffRenderer,
-		renderedTools:    make(map[string]bool),
 	}
 	return m
 }
@@ -253,7 +254,7 @@ func (m Model) handlePermissionUpdate(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "o", "O":
 			// Allow once
 			if m.permission != nil {
-				permID := m.permission.Request.PermissionID
+				permID := m.permission.Request.ID
 				go func() {
 					err := m.provider.RespondToPermission(m.ctx, permID, "once")
 					if err != nil {
@@ -266,7 +267,7 @@ func (m Model) handlePermissionUpdate(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "a", "A":
 			// Allow always
 			if m.permission != nil {
-				permID := m.permission.Request.PermissionID
+				permID := m.permission.Request.ID
 				go func() {
 					err := m.provider.RespondToPermission(m.ctx, permID, "always")
 					if err != nil {
@@ -279,7 +280,7 @@ func (m Model) handlePermissionUpdate(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "n", "N", "esc":
 			// Deny/reject
 			if m.permission != nil {
-				permID := m.permission.Request.PermissionID
+				permID := m.permission.Request.ID
 				go func() {
 					err := m.provider.RespondToPermission(m.ctx, permID, "reject")
 					if err != nil {
@@ -301,7 +302,7 @@ func (m Model) handleQuestionUpdate(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "y", "Y":
 			// User selected Yes - allow the tool to proceed
 			if m.question != nil {
-				slog.Debug("user answered Yes to question", "question_id", m.question.Data.QuestionID)
+				slog.Debug("user answered Yes to question", "question_id", m.question.Data.ID)
 				// Clear the question state completely for Yes
 				m.question = nil
 			}
@@ -309,11 +310,14 @@ func (m Model) handleQuestionUpdate(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "n", "N", "esc":
 			// User selected No - tool will fail automatically
 			if m.question != nil {
-				slog.Debug("user answered No to question", "question_id", m.question.Data.QuestionID)
+				slog.Debug("user answered No to question", "question_id", m.question.Data.ID)
 				// Mark as dismissed but keep the message ID to suppress subsequent tools
 				m.question.Dismissed = true
 				m.question.Active = false
-				m.question.MessageID = m.question.Data.Tool.MessageID
+				// Get message ID from provider-specific context
+				if msgID, ok := m.question.Data.Context["tool.messageID"]; ok {
+					m.question.MessageID = msgID
+				}
 			}
 			return m, nil
 		}
@@ -384,9 +388,22 @@ func (m Model) setSession(sessionID string, newSessionTitle string) (tea.Model, 
 	return m, tea.Sequence(cmds...)
 }
 
+// Minimum terminal dimensions
+const (
+	minWidth  = 40
+	minHeight = 10
+)
+
 func (m Model) handleWindowSize(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 	m.width = msg.Width
 	m.height = msg.Height
+
+	// Validate minimum dimensions
+	if m.width < minWidth || m.height < minHeight {
+		// Terminal too small - will be handled in View()
+		return m, nil
+	}
+
 	// Subtract prompt width + 1 for cursor so text fits within terminal width
 	// The textinput component doesn't account for prompt width in overflow calculations
 	promptWidth := lipgloss.Width(m.input.Prompt)
@@ -620,9 +637,6 @@ func (m Model) handleCommandListLoaded(msg commandListLoadedMsg) (tea.Model, tea
 		return m, tea.Println("[INFO] No commands available.")
 	}
 
-	// Store commands in model
-	m.commands = msg.commands
-
 	m.picker = picker.New("Select Command", m.width, m.height)
 	items := make([]picker.Item, len(msg.commands))
 	for i, cmd := range msg.commands {
@@ -678,7 +692,7 @@ func (m Model) getAgentLabel() string {
 	if m.currentAgent != "" {
 		return m.currentAgent
 	}
-	return m.defaultAgent
+	return "default"
 }
 
 func (m Model) handleAgentEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
@@ -686,17 +700,11 @@ func (m Model) handleAgentEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 	case provider.EventTypeMessagePart:
 		data, ok := evt.Data.(provider.MessagePartData)
 		if ok && data.Tool != "" {
-			// Check if this tool call was already rendered
-			if m.renderedTools[data.PartID] {
-				return m, nil
-			}
 			// Check if this tool belongs to a dismissed question
 			if m.question != nil && m.question.Dismissed && m.question.MessageID == data.MessageID {
 				slog.Debug("suppressing tool from dismissed question", "tool", data.Tool, "message_id", data.MessageID)
 				return m, nil
 			}
-			// Mark as rendered
-			m.renderedTools[data.PartID] = true
 			// Build tool display content
 			var toolContent strings.Builder
 			toolContent.WriteString(data.Tool)
@@ -743,7 +751,7 @@ func (m Model) handleAgentEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 		return m.handleStatusEvent(evt)
 
 	case provider.EventTypeError:
-		return m, nil
+		return m.handleErrorEvent(evt)
 
 	case provider.EventTypeMessageComplete:
 		return m.handleMessageComplete(evt)
@@ -791,7 +799,7 @@ func (m Model) handleQuestionAsked(evt provider.AgentEvent) (tea.Model, tea.Cmd)
 		return m, nil
 	}
 
-	slog.Debug("handleQuestionAsked: received question", "question_id", data.QuestionID, "question", data.Question, "tool_message_id", data.Tool.MessageID)
+	slog.Debug("handleQuestionAsked: received question", "question_id", data.ID, "question", data.Prompt)
 
 	// Store the question
 	m.question = &QuestionState{
@@ -802,6 +810,17 @@ func (m Model) handleQuestionAsked(evt provider.AgentEvent) (tea.Model, tea.Cmd)
 	slog.Debug("handleQuestionAsked: question stored", "active", m.question.Active)
 
 	return m, nil
+}
+
+func (m Model) handleErrorEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
+	data, ok := evt.Data.(provider.ErrorData)
+	if !ok {
+		slog.Error("handleErrorEvent: failed to cast event data")
+		return m, nil
+	}
+
+	slog.Error("provider error", "error", data.Error)
+	return m, tea.Println(fmt.Sprintf("[ERROR] %s", data.Error))
 }
 
 func (m Model) handleMessageComplete(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
@@ -936,6 +955,11 @@ func (m Model) handleStatusEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 
 // View renders the UI
 func (m Model) View() tea.View {
+	// Check minimum terminal size
+	if m.width < minWidth || m.height < minHeight {
+		return m.renderSizeWarning()
+	}
+
 	if m.showPicker {
 		return m.picker.View()
 	}
@@ -959,6 +983,15 @@ func (m Model) View() tea.View {
 	return tea.NewView(view.String())
 }
 
+// renderSizeWarning renders a warning when terminal is too small
+func (m Model) renderSizeWarning() tea.View {
+	warning := lipgloss.NewStyle().
+		Foreground(lipgloss.Color("#FF0000")).
+		Bold(true).
+		Render(fmt.Sprintf("Terminal too small: %dx%d\nMinimum required: %dx%d", m.width, m.height, minWidth, minHeight))
+	return tea.NewView(warning)
+}
+
 // renderPermissionDialog renders a modal dialog for permission requests
 func (m Model) renderPermissionDialog() tea.View {
 	var dialog strings.Builder
@@ -977,11 +1010,11 @@ func (m Model) renderPermissionDialog() tea.View {
 		Width(m.width - 4).
 		MarginLeft(2)
 
-	dialog.WriteString(contentStyle.Render(fmt.Sprintf("Permission: %s", req.Permission)))
+	dialog.WriteString(contentStyle.Render(fmt.Sprintf("Permission: %s", req.Type)))
 	dialog.WriteString("\n")
 
-	if len(req.Patterns) > 0 {
-		dialog.WriteString(contentStyle.Render(fmt.Sprintf("Patterns: %s", strings.Join(req.Patterns, ", "))))
+	if len(req.Resources) > 0 {
+		dialog.WriteString(contentStyle.Render(fmt.Sprintf("Resources: %s", strings.Join(req.Resources, ", "))))
 		dialog.WriteString("\n")
 	}
 
@@ -1025,7 +1058,7 @@ func (m Model) renderQuestionDialog() tea.View {
 	contentStyle := lipgloss.NewStyle().
 		Width(m.width - 4).
 		MarginLeft(2)
-	dialog.WriteString(contentStyle.Render(m.question.Data.Question))
+	dialog.WriteString(contentStyle.Render(m.question.Data.Prompt))
 	dialog.WriteString("\n\n")
 
 	// Options
@@ -1066,7 +1099,7 @@ func (m Model) renderStatusLine() string {
 	// Left side: agent and model info
 	agentName := m.currentAgent
 	if agentName == "" {
-		agentName = m.defaultAgent
+		agentName = "default"
 	}
 
 	// Build left parts - each with status background
