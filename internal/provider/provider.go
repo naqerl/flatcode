@@ -33,6 +33,15 @@ type AgentProvider interface {
 	// SetAgent switches to an agent by name
 	SetAgent(ctx context.Context, agentName string) error
 
+	// ListModels returns all available models across all providers
+	ListModels(ctx context.Context) ([]ModelInfo, error)
+
+	// SetModel switches to a model by provider/model slug
+	SetModel(ctx context.Context, providerID, modelID string) error
+
+	// CurrentModel returns the currently selected model
+	CurrentModel() *ModelInfo
+
 	// Close closes the provider and cleans up resources
 	Close() error
 }

@@ -86,4 +86,14 @@ type AgentInfo struct {
 	Name        string
 	Description string
 	Color       string
+	ModelID     string
+	ProviderID  string
+}
+
+// ModelInfo contains information about an available model
+type ModelInfo struct {
+	ModelID      string
+	ProviderID   string
+	Name         string
+	ProviderName string
 }
