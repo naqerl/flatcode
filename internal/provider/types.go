@@ -28,6 +28,8 @@ const (
 	EventTypeCommandStart AgentEventType = "command.start"
 	// EventTypeCommandComplete is emitted when a command execution completes
 	EventTypeCommandComplete AgentEventType = "command.complete"
+	// EventTypeQuestionAsked is emitted when the server asks a question
+	EventTypeQuestionAsked AgentEventType = "question.asked"
 )
 
 // AgentEvent represents an event from the agent.
@@ -40,9 +42,13 @@ type AgentEvent struct {
 
 // MessagePartData contains data for EventTypeMessagePart events
 type MessagePartData struct {
-	Content string
-	Tool    string
-	Agent   string // Agent name from message.info.agent
+	Content     string
+	Tool        string
+	Agent       string     // Agent name from message.info.agent
+	PartID      string     // Unique part ID for deduplication
+	ToolDetails string     // Additional details about the tool call (command, description, etc.)
+	Diffs       []DiffData // File diffs for tool calls (e.g., edit tool)
+	MessageID   string     // Message ID this part belongs to
 }
 
 // ToolCallData contains data for EventTypeToolCall events
@@ -52,7 +58,14 @@ type ToolCallData struct {
 
 // PermissionRequestData contains data for EventTypePermissionRequest events
 type PermissionRequestData struct {
-	Message string
+	PermissionID string   // ID of the permission request (e.g., "per_xxx")
+	SessionID    string   // Session ID
+	Permission   string   // The permission type/name being requested
+	Patterns     []string // File patterns affected
+	Tool         struct { // Tool information if this is a tool permission
+		MessageID string
+		CallID    string
+	}
 }
 
 // StatusData contains data for EventTypeStatus events
@@ -79,6 +92,25 @@ type CommandStartData struct {
 type CommandCompleteData struct {
 	Command string
 	Error   string
+}
+
+// QuestionOption represents a single option in a question
+type QuestionOption struct {
+	Label       string
+	Description string
+}
+
+// QuestionAskedData contains data for EventTypeQuestionAsked events
+type QuestionAskedData struct {
+	QuestionID string
+	SessionID  string
+	Question   string
+	Header     string
+	Options    []QuestionOption
+	Tool       struct {
+		MessageID string
+		CallID    string
+	}
 }
 
 // DiffData contains data for EventTypeDiff events
