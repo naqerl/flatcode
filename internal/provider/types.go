@@ -73,3 +73,10 @@ type SessionInfo struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
+
+// MessageInfo contains information about a message in the session history
+type MessageInfo struct {
+	ID      string
+	Role    string // "user" or "assistant"
+	Content string
+}

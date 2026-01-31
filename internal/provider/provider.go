@@ -18,6 +18,12 @@ type AgentProvider interface {
 	// Session returns the current session information
 	Session() *SessionInfo
 
+	// ListSessions returns all available sessions
+	ListSessions(ctx context.Context) ([]SessionInfo, error)
+
+	// SetSession switches to an existing session by ID and returns message history
+	SetSession(ctx context.Context, sessionID string) ([]MessageInfo, error)
+
 	// Close closes the provider and cleans up resources
 	Close() error
 }
