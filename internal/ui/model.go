@@ -46,6 +46,15 @@ func (m modelPickerItem) ID() string {
 	return fmt.Sprintf("%s/%s", m.model.ProviderID, m.model.ModelID)
 }
 
+// commandPickerItem wraps provider.CommandInfo to implement picker.Item
+type commandPickerItem struct {
+	command provider.CommandInfo
+}
+
+func (c commandPickerItem) Title() string       { return c.command.Name }
+func (c commandPickerItem) Description() string { return c.command.Description }
+func (c commandPickerItem) ID() string          { return c.command.Name }
+
 // Model represents the TUI application state
 type Model struct {
 	input            textinput.Model
@@ -56,15 +65,16 @@ type Model struct {
 	cancel           context.CancelFunc
 	picker           picker.Picker
 	showPicker       bool
-	pickerType       string              // "session", "agent", or "model"
-	ctrlXPressed     bool                // Tracks if Ctrl+X was pressed
-	currentAgent     string              // Current agent name
-	defaultAgent     string              // Default agent name (for placeholder)
-	currentModel     *provider.ModelInfo // Current model info
-	spinner          spinner.Model       // Spinner for loading animation
-	isProcessing     bool                // Track if waiting for response
-	markdownRenderer *markdown.Renderer  // Markdown renderer for LLM responses
-	diffRenderer     diff.Renderer       // Diff renderer for patches and diffs
+	pickerType       string                 // "session", "agent", "model", or "command"
+	ctrlXPressed     bool                   // Tracks if Ctrl+X was pressed
+	currentAgent     string                 // Current agent name
+	defaultAgent     string                 // Default agent name (for placeholder)
+	currentModel     *provider.ModelInfo    // Current model info
+	spinner          spinner.Model          // Spinner for loading animation
+	isProcessing     bool                   // Track if waiting for response
+	markdownRenderer *markdown.Renderer     // Markdown renderer for LLM responses
+	diffRenderer     diff.Renderer          // Diff renderer for patches and diffs
+	commands         []provider.CommandInfo // Available slash commands from opencode
 }
 
 // NewModel creates a new TUI model
@@ -161,6 +171,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case modelListLoadedMsg:
 		return m.handleModelListLoaded(msg)
 
+	case commandListLoadedMsg:
+		return m.handleCommandListLoaded(msg)
+
 	case tea.KeyPressMsg:
 		return m.handleKeyPress(msg)
 
@@ -186,6 +199,8 @@ func (m Model) handlePickerUpdate(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m.setAgent(result.ID)
 			case "model":
 				return m.setModel(result.ID)
+			case "command":
+				return m.executeCommand(result.ID)
 			default:
 				return m.setSession(result.ID, result.Title)
 			}
@@ -282,8 +297,10 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m.showAgentPicker()
 		case "m":
 			return m.showModelPicker()
+		case "c":
+			return m.showCommandPicker()
 		}
-		// If it's not 's', 'a', or 'm', just ignore and continue
+		// If it's not 's', 'a', 'm', or 'c', just ignore and continue
 	}
 
 	if msg.String() == "enter" {
@@ -339,6 +356,11 @@ type agentsInitializedMsg struct {
 // modelListLoadedMsg is sent when models are loaded
 type modelListLoadedMsg struct {
 	models []provider.ModelInfo
+}
+
+// commandListLoadedMsg is sent when commands are loaded
+type commandListLoadedMsg struct {
+	commands []provider.CommandInfo
 }
 
 func (m Model) handleEnter() (tea.Model, tea.Cmd) {
@@ -460,6 +482,49 @@ func (m Model) showModelPicker() (tea.Model, tea.Cmd) {
 
 		return modelListLoadedMsg{models: models}
 	}
+}
+
+func (m Model) showCommandPicker() (tea.Model, tea.Cmd) {
+	// Load commands asynchronously from opencode
+	return m, func() tea.Msg {
+		commands, err := m.provider.ListCommands(m.ctx)
+		if err != nil {
+			return provider.AgentEvent{
+				Type: provider.EventTypeError,
+				Data: provider.ErrorData{Error: fmt.Sprintf("[CLI] Error loading commands: %v", err)},
+			}
+		}
+
+		return commandListLoadedMsg{commands: commands}
+	}
+}
+
+func (m Model) handleCommandListLoaded(msg commandListLoadedMsg) (tea.Model, tea.Cmd) {
+	if len(msg.commands) == 0 {
+		return m, tea.Println("[INFO] No commands available.")
+	}
+
+	// Store commands in model
+	m.commands = msg.commands
+
+	m.picker = picker.New("Select Command", m.width, m.height)
+	items := make([]picker.Item, len(msg.commands))
+	for i, cmd := range msg.commands {
+		items[i] = commandPickerItem{command: cmd}
+	}
+	m.picker.SetItems(items)
+	m.pickerType = "command"
+	m.showPicker = true
+	return m, nil
+}
+
+func (m Model) executeCommand(commandName string) (tea.Model, tea.Cmd) {
+	// Execute the slash command via opencode API
+	if err := m.provider.ExecuteCommand(m.ctx, commandName, nil); err != nil {
+		return m, tea.Println(fmt.Sprintf("[ERROR] Failed to execute command: %v", err))
+	}
+
+	return m, tea.Println(fmt.Sprintf("Command executed: /%s", commandName))
 }
 
 func (m Model) handleModelListLoaded(msg modelListLoadedMsg) (tea.Model, tea.Cmd) {
