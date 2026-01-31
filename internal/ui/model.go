@@ -246,7 +246,16 @@ func (m Model) setSession(sessionID string, newSessionTitle string) (tea.Model, 
 		}
 	}
 
-	return m, tea.Batch(cmds...)
+	// Force a view refresh to ensure prompt and status bar are visible
+	// after printing all the session history messages
+	cmds = append(cmds, func() tea.Msg {
+		return tea.WindowSizeMsg{Width: m.width, Height: m.height}
+	})
+
+	// Ensure input field is focused so cursor is visible
+	m.input.Focus()
+
+	return m, tea.Sequence(cmds...)
 }
 
 func (m Model) handleWindowSize(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
