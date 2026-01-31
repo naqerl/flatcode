@@ -65,6 +65,31 @@ type ConnectedData struct {
 	Message string
 }
 
+// DiffData contains data for EventTypeDiff events
+type DiffData struct {
+	Files []FileDiff
+}
+
+// FileDiff represents a single file diff from SSE events
+type FileDiff struct {
+	File      string
+	Before    string
+	After     string
+	Additions int
+	Deletions int
+}
+
+// PatchData contains data for patch parts in message history
+type PatchData struct {
+	Files []PatchFile
+}
+
+// PatchFile represents a file in a patch
+type PatchFile struct {
+	Filename string
+	Diff     string // unified diff format
+}
+
 // SessionInfo contains information about the current session
 type SessionInfo struct {
 	ID           string
@@ -81,7 +106,8 @@ type MessageInfo struct {
 	ID       string
 	Role     string // "user" or "assistant"
 	Content  string
-	ToolName string // If not empty, this is a tool call message
+	ToolName string     // If not empty, this is a tool call message
+	Diffs    []DiffData // Optional: contains diff data for this message
 }
 
 // AgentInfo contains information about an available agent
