@@ -15,11 +15,6 @@ func newNativeRenderer() Renderer {
 	return &nativeRenderer{}
 }
 
-// init function assigns the private constructor to the public New variable
-func init() {
-	New = newNativeRenderer
-}
-
 // Name returns the renderer name
 func (r *nativeRenderer) Name() string {
 	return "native"

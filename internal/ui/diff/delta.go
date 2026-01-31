@@ -21,11 +21,6 @@ func newDeltaRenderer() Renderer {
 	}
 }
 
-// init function assigns the private constructor to the public New variable
-func init() {
-	New = newDeltaRenderer
-}
-
 // Name returns the renderer name
 func (d *deltaRenderer) Name() string {
 	return "delta"

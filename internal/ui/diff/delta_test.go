@@ -5,7 +5,10 @@ import (
 )
 
 func TestDeltaRenderer_RenderDiff(t *testing.T) {
-	renderer := New()
+	renderer, err := New("delta")
+	if err != nil {
+		t.Skipf("Delta not available: %v", err)
+	}
 
 	if renderer.Name() != "delta" {
 		t.Errorf("Expected renderer name 'delta', got '%s'", renderer.Name())
@@ -31,7 +34,10 @@ func TestDeltaRenderer_RenderDiff(t *testing.T) {
 }
 
 func TestDeltaRenderer_RenderPatch(t *testing.T) {
-	renderer := New()
+	renderer, err := New("delta")
+	if err != nil {
+		t.Skipf("Delta not available: %v", err)
+	}
 
 	patch := `--- a/test.txt
 +++ b/test.txt
@@ -53,7 +59,10 @@ func TestDeltaRenderer_RenderPatch(t *testing.T) {
 }
 
 func TestDeltaRenderer_RenderDiff_Empty(t *testing.T) {
-	renderer := New()
+	renderer, err := New("delta")
+	if err != nil {
+		t.Skipf("Delta not available: %v", err)
+	}
 
 	// Test with empty content
 	result, err := renderer.RenderDiff("", "", "empty.txt")
@@ -66,7 +75,10 @@ func TestDeltaRenderer_RenderDiff_Empty(t *testing.T) {
 }
 
 func TestDeltaRenderer_RenderPatch_Empty(t *testing.T) {
-	renderer := New()
+	renderer, err := New("delta")
+	if err != nil {
+		t.Skipf("Delta not available: %v", err)
+	}
 
 	// Test with empty patch
 	result, err := renderer.RenderPatch("")
