@@ -50,6 +50,13 @@ func (p *Provider) Init(ctx context.Context) error {
 	}
 	p.client = c
 
+	// Start event subscription
+	p.wg.Add(1)
+	go func() {
+		defer p.wg.Done()
+		p.subscribeToEvents()
+	}()
+
 	return nil
 }
 
@@ -446,6 +453,7 @@ func (p *Provider) CurrentModel() *provider.ModelInfo {
 func (p *Provider) subscribeToEvents() {
 	resp, err := p.client.EventSubscribe(p.ctx, nil)
 	if err != nil {
+		slog.Error("could not subscribe to events", "with", err)
 		p.events <- provider.AgentEvent{
 			Type: provider.EventTypeError,
 			Data: provider.ErrorData{Error: fmt.Sprintf("subscribing to events: %v", err)},
@@ -453,19 +461,23 @@ func (p *Provider) subscribeToEvents() {
 		return
 	}
 	defer resp.Body.Close()
+	slog.Info("subscribed to opencode events")
 
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for {
 		select {
 		case <-p.ctx.Done():
+			slog.Info("stopping listening to events", "reason", "context done")
 			return
 		default:
 			if !scanner.Scan() {
 				if err := scanner.Err(); err != nil {
+					msg := fmt.Sprintf("reading events: %v", err)
+					slog.Error(msg)
 					p.events <- provider.AgentEvent{
 						Type: provider.EventTypeError,
-						Data: provider.ErrorData{Error: fmt.Sprintf("reading events: %v", err)},
+						Data: provider.ErrorData{Error: msg},
 					}
 				}
 				return

@@ -457,17 +457,17 @@ func (m Model) handleAgentEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 	case provider.EventTypeMessagePart:
 		return m.handleMessagePart(evt)
 
-	case provider.EventTypeToolCall:
-		return m.handleToolCall(evt)
-
 	case provider.EventTypePermissionRequest:
-		return m.handlePermissionRequest(evt)
+		return m, nil
+
+	case provider.EventTypeToolCall:
+		return m, nil
 
 	case provider.EventTypeStatus:
-		return m.handleStatus(evt)
+		return m, nil
 
 	case provider.EventTypeError:
-		return m.handleError(evt)
+		return m, nil
 
 	case provider.EventTypeMessageComplete:
 		return m, nil
@@ -499,38 +499,6 @@ func (m Model) handleMessagePart(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 		return m, tea.Println(fmt.Sprintf("[%s] [Tool: %s]", agentLabel, data.Tool))
 	}
 	return m, tea.Println(fmt.Sprintf("[%s] [New message part]", agentLabel))
-}
-
-func (m Model) handleToolCall(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
-	data, ok := evt.Data.(provider.ToolCallData)
-	if !ok {
-		return m, nil
-	}
-	return m, tea.Println(fmt.Sprintf("[SYSTEM] [Tool] %s", data.Name))
-}
-
-func (m Model) handlePermissionRequest(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
-	data, ok := evt.Data.(provider.PermissionRequestData)
-	if !ok {
-		return m, nil
-	}
-	return m, tea.Println(fmt.Sprintf("[SYSTEM] [Permission] %s", data.Message))
-}
-
-func (m Model) handleStatus(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
-	data, ok := evt.Data.(provider.StatusData)
-	if !ok {
-		return m, nil
-	}
-	return m, tea.Println(fmt.Sprintf("[SYSTEM] [Status: %s]", data.Status))
-}
-
-func (m Model) handleError(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
-	data, ok := evt.Data.(provider.ErrorData)
-	if !ok {
-		return m, tea.Println("[CLI] Error")
-	}
-	return m, tea.Println("[CLI] " + data.Error)
 }
 
 // View renders the UI

@@ -26,11 +26,12 @@ func main() {
 	}
 	defer f.Close()
 
-	handler := slog.NewJSONHandler(f, &slog.HandlerOptions{
-		Level: slog.LevelInfo,
+	handler := slog.NewTextHandler(f, &slog.HandlerOptions{
+		Level: slog.LevelDebug,
 	})
 	logger := slog.New(handler)
 	slog.SetDefault(logger)
+	slog.Debug("test debug message")
 
 	cfg := config.MustLoad()
 	prov := opencode.New(cfg.ServerURL)
