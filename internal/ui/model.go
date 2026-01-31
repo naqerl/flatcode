@@ -284,7 +284,10 @@ func (m Model) setSession(sessionID string, newSessionTitle string) (tea.Model, 
 func (m Model) handleWindowSize(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 	m.width = msg.Width
 	m.height = msg.Height
-	m.input.SetWidth(msg.Width)
+	// Subtract prompt width + 1 for cursor so text fits within terminal width
+	// The textinput component doesn't account for prompt width in overflow calculations
+	promptWidth := lipgloss.Width(m.input.Prompt)
+	m.input.SetWidth(m.width - promptWidth - 1)
 	return m, nil
 }
 
