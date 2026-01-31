@@ -769,22 +769,41 @@ func (p *Provider) subscribeToEvents() {
 	}
 }
 
+// ignoredEvents are events that are explicitly ignored (not errors)
+var ignoredEvents = map[string]bool{
+	"server.heartbeat":     true,
+	"file.watcher.updated": true,
+}
+
+// parseEvent parses an SSE event line and returns a structured event.
+// Returns an error for malformed events or unknown event types.
 func (p *Provider) parseEvent(line string) (provider.AgentEvent, error) {
+	// Log raw event for debugging (truncated for readability)
+	if len(line) > 200 {
+		slog.Debug("parsing event", "raw", line[:200]+"...")
+	} else {
+		slog.Debug("parsing event", "raw", line)
+	}
+
 	if !strings.HasPrefix(line, "data: ") {
-		return provider.AgentEvent{}, fmt.Errorf("line does not start with 'data: '")
+		return provider.AgentEvent{}, fmt.Errorf("event parsing: line does not start with 'data: '")
 	}
 
 	jsonData := strings.TrimPrefix(line, "data: ")
 	if jsonData == "" {
-		return provider.AgentEvent{}, fmt.Errorf("empty data after prefix")
+		return provider.AgentEvent{}, fmt.Errorf("event parsing: empty data after prefix")
 	}
 
 	var event map[string]any
 	if err := json.Unmarshal([]byte(jsonData), &event); err != nil {
-		return provider.AgentEvent{}, fmt.Errorf("unmarshaling event: %w", err)
+		return provider.AgentEvent{}, fmt.Errorf("event parsing: unmarshaling JSON: %w", err)
 	}
 
-	eventType, _ := event["type"].(string)
+	eventType, ok := event["type"].(string)
+	if !ok || eventType == "" {
+		return provider.AgentEvent{}, fmt.Errorf("event parsing: missing or invalid 'type' field")
+	}
+
 	properties, _ := event["properties"].(map[string]any)
 
 	p.sessionMu.RLock()
@@ -793,97 +812,45 @@ func (p *Provider) parseEvent(line string) (provider.AgentEvent, error) {
 
 	// If no session is active, don't publish any events
 	if currentSession == nil {
+		slog.Debug("ignoring event: no active session", "type", eventType)
 		return provider.AgentEvent{}, nil
 	}
 
 	// Check if event belongs to current session
 	if eventSessionID, ok := properties["sessionID"].(string); ok {
 		if eventSessionID != currentSession.Id {
-			// Event is from a different session, ignore it
+			// Event is from a different session, ignore it silently
+			slog.Debug("ignoring event: different session", "type", eventType, "session", eventSessionID)
 			return provider.AgentEvent{}, nil
 		}
+	}
+
+	// Check if this is an explicitly ignored event type
+	if ignoredEvents[eventType] {
+		slog.Debug("ignoring event: known ignored type", "type", eventType)
+		return provider.AgentEvent{}, nil
 	}
 
 	switch eventType {
 	case "message.part.updated":
 		return p.handleMessagePartUpdated(properties)
 	case "message.updated":
-		// Extract agent from info and store it for when the buffer is created
-		// The actual content will come in step-finish event
-		if info, ok := properties["info"].(map[string]any); ok {
-			if agent, ok := info["agent"].(string); ok {
-				p.messageBufferMu.Lock()
-				p.pendingAgent = agent
-				// Also update existing buffer if it exists
-				if p.messageBuffer != nil {
-					p.messageBuffer.agent = agent
-				}
-				p.messageBufferMu.Unlock()
-			}
-		}
-		return provider.AgentEvent{}, nil
+		return p.handleMessageUpdated(properties)
 	case "message.part.added":
-		return provider.AgentEvent{
-			Type: provider.EventTypeMessagePart,
-			Data: provider.MessagePartData{},
-		}, nil
+		return p.handleMessagePartAdded(properties)
 	case "session.diff":
 		return p.handleSessionDiff(properties)
 	case "permission.asked":
-		// Extract permission request data from the event
-		var data provider.PermissionRequestData
-
-		if id, ok := properties["id"].(string); ok {
-			data.PermissionID = id
-		}
-		if sessionID, ok := properties["sessionID"].(string); ok {
-			data.SessionID = sessionID
-		}
-		if permission, ok := properties["permission"].(string); ok {
-			data.Permission = permission
-		}
-		if patterns, ok := properties["patterns"].([]any); ok {
-			data.Patterns = make([]string, 0, len(patterns))
-			for _, p := range patterns {
-				if s, ok := p.(string); ok {
-					data.Patterns = append(data.Patterns, s)
-				}
-			}
-		}
-		if tool, ok := properties["tool"].(map[string]any); ok {
-			if msgID, ok := tool["messageID"].(string); ok {
-				data.Tool.MessageID = msgID
-			}
-			if callID, ok := tool["callID"].(string); ok {
-				data.Tool.CallID = callID
-			}
-		}
-
-		return provider.AgentEvent{
-			Type: provider.EventTypePermissionRequest,
-			Data: data,
-		}, nil
+		return p.handlePermissionAsked(properties)
 	case "tool.execute":
-		if name, ok := properties["name"].(string); ok {
-			return provider.AgentEvent{
-				Type: provider.EventTypeToolCall,
-				Data: provider.ToolCallData{Name: name},
-			}, nil
-		}
+		return p.handleToolExecute(properties)
 	case "agent.cycle":
 		return provider.AgentEvent{
 			Type: provider.EventTypeStatus,
 			Data: provider.StatusData{Status: "Agent cycle"},
 		}, nil
 	case "session.status":
-		if status, ok := properties["status"].(map[string]any); ok {
-			if statusType, ok := status["type"].(string); ok {
-				return provider.AgentEvent{
-					Type: provider.EventTypeStatus,
-					Data: provider.StatusData{Status: statusType},
-				}, nil
-			}
-		}
+		return p.handleSessionStatus(properties)
 	case "session.updated":
 		return provider.AgentEvent{
 			Type: provider.EventTypeSessionUpdated,
@@ -894,70 +861,227 @@ func (p *Provider) parseEvent(line string) (provider.AgentEvent, error) {
 			Type: provider.EventTypeConnected,
 			Data: provider.ConnectedData{Message: "Server connected"},
 		}, nil
-	case "server.heartbeat", "file.watcher.updated":
-		return provider.AgentEvent{}, nil
 	case "question.asked":
-		// Handle question asked events (e.g., plan mode entry)
-		slog.Debug("received question.asked event", "properties", properties)
 		return p.handleQuestionAsked(properties)
+	default:
+		return provider.AgentEvent{}, fmt.Errorf("event parsing: unknown event type: %s", eventType)
+	}
+}
+
+// handleMessageUpdated processes message.updated events
+func (p *Provider) handleMessageUpdated(properties map[string]any) (provider.AgentEvent, error) {
+	// Validate properties structure
+	if properties == nil {
+		return provider.AgentEvent{}, fmt.Errorf("message.updated: missing properties")
 	}
 
-	// TODO: Default should be an error instead of silent ignoring
+	// Extract agent from info and store it for when the buffer is created
+	info, ok := properties["info"].(map[string]any)
+	if !ok {
+		return provider.AgentEvent{}, fmt.Errorf("message.updated: missing or invalid 'info' field")
+	}
+
+	agent, ok := info["agent"].(string)
+	if !ok || agent == "" {
+		return provider.AgentEvent{}, fmt.Errorf("message.updated: missing or invalid 'info.agent' field")
+	}
+
+	p.messageBufferMu.Lock()
+	p.pendingAgent = agent
+	// Also update existing buffer if it exists
+	if p.messageBuffer != nil {
+		p.messageBuffer.agent = agent
+	}
+	p.messageBufferMu.Unlock()
+
+	slog.Debug("message.updated: stored agent", "agent", agent)
+	return provider.AgentEvent{}, nil
+}
+
+// handleMessagePartAdded processes message.part.added events
+func (p *Provider) handleMessagePartAdded(properties map[string]any) (provider.AgentEvent, error) {
+	// This event type is used for signaling but carries no data
+	// Validate that properties exist but don't require specific fields
+	if properties == nil {
+		return provider.AgentEvent{}, fmt.Errorf("message.part.added: missing properties")
+	}
+
+	slog.Debug("message.part.added: event received")
+	return provider.AgentEvent{
+		Type: provider.EventTypeMessagePart,
+		Data: provider.MessagePartData{},
+	}, nil
+}
+
+// handlePermissionAsked processes permission.asked events
+func (p *Provider) handlePermissionAsked(properties map[string]any) (provider.AgentEvent, error) {
+	if properties == nil {
+		return provider.AgentEvent{}, fmt.Errorf("permission.asked: missing properties")
+	}
+
+	// Validate required fields
+	id, ok := properties["id"].(string)
+	if !ok || id == "" {
+		return provider.AgentEvent{}, fmt.Errorf("permission.asked: missing or invalid 'id' field")
+	}
+
+	permission, ok := properties["permission"].(string)
+	if !ok || permission == "" {
+		return provider.AgentEvent{}, fmt.Errorf("permission.asked: missing or invalid 'permission' field")
+	}
+
+	data := provider.PermissionRequestData{
+		ID:       id,
+		Type:     permission,
+		Metadata: make(map[string]string),
+	}
+
+	// Extract optional patterns
+	if patterns, ok := properties["patterns"].([]any); ok {
+		data.Resources = make([]string, 0, len(patterns))
+		for _, p := range patterns {
+			if s, ok := p.(string); ok {
+				data.Resources = append(data.Resources, s)
+			}
+		}
+	}
+
+	// Store OpenCode-specific fields in metadata
+	if sessionID, ok := properties["sessionID"].(string); ok {
+		data.Metadata["sessionID"] = sessionID
+	}
+	if tool, ok := properties["tool"].(map[string]any); ok {
+		if msgID, ok := tool["messageID"].(string); ok {
+			data.Metadata["tool.messageID"] = msgID
+		}
+		if callID, ok := tool["callID"].(string); ok {
+			data.Metadata["tool.callID"] = callID
+		}
+	}
+
+	slog.Debug("permission.asked: parsed successfully", "id", id, "permission", permission)
+	return provider.AgentEvent{
+		Type: provider.EventTypePermissionRequest,
+		Data: data,
+	}, nil
+}
+
+// handleToolExecute processes tool.execute events
+func (p *Provider) handleToolExecute(properties map[string]any) (provider.AgentEvent, error) {
+	if properties == nil {
+		return provider.AgentEvent{}, fmt.Errorf("tool.execute: missing properties")
+	}
+
+	name, ok := properties["name"].(string)
+	if !ok || name == "" {
+		return provider.AgentEvent{}, fmt.Errorf("tool.execute: missing or invalid 'name' field")
+	}
+
+	slog.Debug("tool.execute: parsed successfully", "name", name)
+	return provider.AgentEvent{
+		Type: provider.EventTypeToolCall,
+		Data: provider.ToolCallData{Name: name},
+	}, nil
+}
+
+// handleSessionStatus processes session.status events
+func (p *Provider) handleSessionStatus(properties map[string]any) (provider.AgentEvent, error) {
+	if properties == nil {
+		return provider.AgentEvent{}, fmt.Errorf("session.status: missing properties")
+	}
+
+	status, ok := properties["status"].(map[string]any)
+	if !ok {
+		return provider.AgentEvent{}, fmt.Errorf("session.status: missing or invalid 'status' field")
+	}
+
+	statusType, ok := status["type"].(string)
+	if !ok || statusType == "" {
+		return provider.AgentEvent{}, fmt.Errorf("session.status: missing or invalid 'status.type' field")
+	}
+
+	slog.Debug("session.status: parsed successfully", "status", statusType)
 	return provider.AgentEvent{
 		Type: provider.EventTypeStatus,
-		Data: provider.StatusData{Status: eventType},
+		Data: provider.StatusData{Status: statusType},
 	}, nil
 }
 
 // handleQuestionAsked processes question.asked events
 func (p *Provider) handleQuestionAsked(properties map[string]any) (provider.AgentEvent, error) {
-	data := provider.QuestionAskedData{}
-
-	if id, ok := properties["id"].(string); ok {
-		data.QuestionID = id
-	}
-	if sessionID, ok := properties["sessionID"].(string); ok {
-		data.SessionID = sessionID
+	if properties == nil {
+		return provider.AgentEvent{}, fmt.Errorf("question.asked: missing properties")
 	}
 
-	// Extract questions array
-	if questions, ok := properties["questions"].([]any); ok && len(questions) > 0 {
-		if firstQuestion, ok := questions[0].(map[string]any); ok {
-			if question, ok := firstQuestion["question"].(string); ok {
-				data.Question = question
+	// Validate required fields
+	id, ok := properties["id"].(string)
+	if !ok || id == "" {
+		return provider.AgentEvent{}, fmt.Errorf("question.asked: missing or invalid 'id' field")
+	}
+
+	data := provider.QuestionAskedData{
+		ID:      id,
+		Context: make(map[string]string),
+	}
+
+	// Extract questions array (required)
+	questions, ok := properties["questions"].([]any)
+	if !ok || len(questions) == 0 {
+		return provider.AgentEvent{}, fmt.Errorf("question.asked: missing or empty 'questions' field")
+	}
+
+	firstQuestion, ok := questions[0].(map[string]any)
+	if !ok {
+		return provider.AgentEvent{}, fmt.Errorf("question.asked: invalid 'questions[0]' format")
+	}
+
+	// Extract question text (required)
+	question, ok := firstQuestion["question"].(string)
+	if !ok || question == "" {
+		return provider.AgentEvent{}, fmt.Errorf("question.asked: missing or invalid 'questions[0].question' field")
+	}
+	data.Prompt = question
+
+	// Extract optional header
+	if header, ok := firstQuestion["header"].(string); ok {
+		data.Header = header
+	}
+
+	// Extract options
+	if options, ok := firstQuestion["options"].([]any); ok {
+		data.Options = make([]provider.QuestionOption, 0, len(options))
+		for _, opt := range options {
+			optMap, ok := opt.(map[string]any)
+			if !ok {
+				slog.Warn("question.asked: skipping invalid option format")
+				continue
 			}
-			if header, ok := firstQuestion["header"].(string); ok {
-				data.Header = header
+
+			option := provider.QuestionOption{}
+			if label, ok := optMap["label"].(string); ok {
+				option.Label = label
 			}
-			// Extract options
-			if options, ok := firstQuestion["options"].([]any); ok {
-				data.Options = make([]provider.QuestionOption, 0, len(options))
-				for _, opt := range options {
-					if optMap, ok := opt.(map[string]any); ok {
-						option := provider.QuestionOption{}
-						if label, ok := optMap["label"].(string); ok {
-							option.Label = label
-						}
-						if desc, ok := optMap["description"].(string); ok {
-							option.Description = desc
-						}
-						data.Options = append(data.Options, option)
-					}
-				}
+			if desc, ok := optMap["description"].(string); ok {
+				option.Description = desc
 			}
+			data.Options = append(data.Options, option)
 		}
 	}
 
-	// Extract tool info
+	// Store OpenCode-specific context
+	if sessionID, ok := properties["sessionID"].(string); ok {
+		data.Context["sessionID"] = sessionID
+	}
 	if tool, ok := properties["tool"].(map[string]any); ok {
 		if msgID, ok := tool["messageID"].(string); ok {
-			data.Tool.MessageID = msgID
+			data.Context["tool.messageID"] = msgID
 		}
 		if callID, ok := tool["callID"].(string); ok {
-			data.Tool.CallID = callID
+			data.Context["tool.callID"] = callID
 		}
 	}
 
+	slog.Debug("question.asked: parsed successfully", "id", id, "prompt", question)
 	return provider.AgentEvent{
 		Type: provider.EventTypeQuestionAsked,
 		Data: data,
@@ -967,19 +1091,28 @@ func (p *Provider) handleQuestionAsked(properties map[string]any) (provider.Agen
 // handleMessagePartUpdated processes message part events and accumulates content
 // until step-finish is received, then returns the complete message
 func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider.AgentEvent, error) {
+	if properties == nil {
+		return provider.AgentEvent{}, fmt.Errorf("message.part.updated: missing properties")
+	}
+
 	part, ok := properties["part"].(map[string]any)
 	if !ok {
 		// Try to handle legacy format with direct content
 		if content, ok := properties["content"].(string); ok {
+			slog.Debug("message.part.updated: using legacy format with direct content")
 			return provider.AgentEvent{
 				Type: provider.EventTypeMessagePart,
 				Data: provider.MessagePartData{Content: content},
 			}, nil
 		}
-		return provider.AgentEvent{}, nil
+		return provider.AgentEvent{}, fmt.Errorf("message.part.updated: missing or invalid 'part' field")
 	}
 
-	partType, _ := part["type"].(string)
+	partType, ok := part["type"].(string)
+	if !ok || partType == "" {
+		return provider.AgentEvent{}, fmt.Errorf("message.part.updated: missing or invalid 'part.type' field")
+	}
+
 	messageID, _ := part["messageID"].(string)
 
 	switch partType {
@@ -992,6 +1125,7 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 		}
 		p.pendingAgent = "" // Clear pending agent after use
 		p.messageBufferMu.Unlock()
+		slog.Debug("message.part.updated: started message buffer", "messageID", messageID)
 		return provider.AgentEvent{}, nil
 
 	case "text":
@@ -1008,9 +1142,11 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 			p.pendingAgent = "" // Clear pending agent after use
 		}
 
-		if delta, ok := properties["delta"].(string); ok {
-			p.messageBuffer.content.WriteString(delta)
+		delta, ok := properties["delta"].(string)
+		if !ok {
+			return provider.AgentEvent{}, fmt.Errorf("message.part.updated: missing or invalid 'delta' field for text part")
 		}
+		p.messageBuffer.content.WriteString(delta)
 		return provider.AgentEvent{}, nil
 
 	case "step-finish":
@@ -1021,6 +1157,7 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 		p.messageBufferMu.Unlock()
 
 		if buffer != nil {
+			slog.Debug("message.part.updated: message complete", "messageID", messageID, "contentLength", buffer.content.Len())
 			return provider.AgentEvent{
 				Type: provider.EventTypeMessageComplete,
 				Data: provider.MessagePartData{
@@ -1029,6 +1166,7 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 				},
 			}, nil
 		}
+		slog.Warn("message.part.updated: step-finish received but no buffer exists")
 		return provider.AgentEvent{
 			Type: provider.EventTypeMessageComplete,
 			Data: provider.MessagePartData{},
@@ -1040,7 +1178,11 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 
 	case "tool":
 		// Tool call - extract tool name and return event
-		toolName, _ := part["tool"].(string)
+		toolName, ok := part["tool"].(string)
+		if !ok || toolName == "" {
+			return provider.AgentEvent{}, fmt.Errorf("message.part.updated: missing or invalid 'part.tool' field")
+		}
+
 		partID, _ := part["id"].(string)
 		var agentName string
 		if info, ok := properties["info"].(map[string]any); ok {
@@ -1112,9 +1254,11 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 
 		// Skip tools without input data (e.g., pending status with empty input)
 		if !hasInput {
+			slog.Debug("message.part.updated: skipping tool without input", "tool", toolName)
 			return provider.AgentEvent{}, nil
 		}
 
+		slog.Debug("message.part.updated: tool event", "tool", toolName, "agent", agentName)
 		return provider.AgentEvent{
 			Type: provider.EventTypeMessagePart,
 			Data: provider.MessagePartData{
@@ -1128,47 +1272,39 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 		}, nil
 
 	default:
-		// Handle tool calls or other part types
-		if tool, ok := part["tool"].(string); ok {
-			// Extract agent from info if available
-			var agentName string
-			if info, ok := properties["info"].(map[string]any); ok {
-				if agent, ok := info["agent"].(string); ok {
-					agentName = agent
-				}
-			}
-			return provider.AgentEvent{
-				Type: provider.EventTypeMessagePart,
-				Data: provider.MessagePartData{
-					Tool:  tool,
-					Agent: agentName,
-				},
-			}, nil
-		}
+		return provider.AgentEvent{}, fmt.Errorf("message.part.updated: unknown part type: %s", partType)
 	}
-
-	return provider.AgentEvent{}, nil
 }
 
 // handleSessionDiff processes session.diff events and extracts file diffs
 func (p *Provider) handleSessionDiff(properties map[string]any) (provider.AgentEvent, error) {
+	if properties == nil {
+		return provider.AgentEvent{}, fmt.Errorf("session.diff: missing properties")
+	}
+
 	diffData, ok := properties["diff"].([]any)
 	if !ok {
-		return provider.AgentEvent{}, nil
+		return provider.AgentEvent{}, fmt.Errorf("session.diff: missing or invalid 'diff' field")
 	}
 
 	files := make([]provider.FileDiff, 0, len(diffData))
-	for _, item := range diffData {
+	for i, item := range diffData {
 		diffItem, ok := item.(map[string]any)
 		if !ok {
+			slog.Warn("session.diff: skipping invalid diff item", "index", i)
 			continue
 		}
 
 		fileDiff := provider.FileDiff{}
 
-		if file, ok := diffItem["file"].(string); ok {
-			fileDiff.File = file
+		// File path is required
+		file, ok := diffItem["file"].(string)
+		if !ok || file == "" {
+			slog.Warn("session.diff: skipping diff item without file path", "index", i)
+			continue
 		}
+		fileDiff.File = file
+
 		if before, ok := diffItem["before"].(string); ok {
 			fileDiff.Before = before
 		}
@@ -1185,6 +1321,7 @@ func (p *Provider) handleSessionDiff(properties map[string]any) (provider.AgentE
 		files = append(files, fileDiff)
 	}
 
+	slog.Debug("session.diff: parsed successfully", "fileCount", len(files))
 	return provider.AgentEvent{
 		Type: provider.EventTypeDiff,
 		Data: provider.DiffData{Files: files},
