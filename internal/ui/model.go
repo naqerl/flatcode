@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"charm.land/bubbles/v2/spinner"
@@ -200,8 +201,19 @@ func (m Model) setSession(sessionID string, newSessionTitle string) (tea.Model, 
 
 	// Print all messages from history with colored headers only
 	for _, msg := range messages {
+		// Log when printing message with empty content
+		if msg.Content == "" {
+			slog.Error("printing message with empty content",
+				"msg_id", msg.ID,
+				"role", msg.Role,
+			)
+		}
 		if msg.Role == "user" {
 			header := theme.Styles.UserHeader.Render("[YOU]")
+			cmds = append(cmds, tea.Println(fmt.Sprintf("%s %s", header, msg.Content)))
+		} else if msg.ToolName != "" {
+			// Tool call message - use tool header style
+			header := theme.Styles.ToolHeader.Render(fmt.Sprintf("[tool:%s]", msg.ToolName))
 			cmds = append(cmds, tea.Println(fmt.Sprintf("%s %s", header, msg.Content)))
 		} else {
 			header := theme.Styles.LLMHeader.Render(fmt.Sprintf("[%s]", m.getAgentLabel()))
