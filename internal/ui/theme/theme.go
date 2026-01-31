@@ -27,6 +27,7 @@ var Colors = struct {
 	// Message header foreground colors only (no backgrounds)
 	UserHeaderForeground color.Color // Color for [YOU] header
 	LLMHeaderForeground  color.Color // Color for [agent-name] header
+	ToolHeaderForeground color.Color // Color for [tool:name] header
 
 	// Picker colors - distinct from message colors
 	PickerTitleFg color.Color
@@ -36,9 +37,10 @@ var Colors = struct {
 	StatusForeground: getColor("#666666", "#999999"),
 	StatusBackground: getColor("#F0F0F0", "#1A1A1A"),
 
-	// Headers use distinct colors (blue for user, green for LLM)
+	// Headers use distinct colors (blue for user, green for LLM, orange for tools)
 	UserHeaderForeground: getColor("#1565C0", "#90CAF9"), // Blue
 	LLMHeaderForeground:  getColor("#2E7D32", "#81C784"), // Green
+	ToolHeaderForeground: getColor("#E65100", "#FF9800"), // Orange
 
 	// Picker uses purple theme (distinct from message colors)
 	PickerTitleFg: getColor("#FFFFFF", "#FFFFFF"),
@@ -52,6 +54,7 @@ var Styles = struct {
 	StatusLine          lipgloss.Style
 	UserHeader          lipgloss.Style // Only colors the [YOU] header
 	LLMHeader           lipgloss.Style // Only colors the [agent-name] header
+	ToolHeader          lipgloss.Style // Only colors the [tool:name] header
 	PickerTitle         lipgloss.Style
 	PickerSelectedTitle lipgloss.Style
 }{
@@ -66,6 +69,10 @@ var Styles = struct {
 
 	LLMHeader: lipgloss.NewStyle().
 		Foreground(Colors.LLMHeaderForeground).
+		Bold(true),
+
+	ToolHeader: lipgloss.NewStyle().
+		Foreground(Colors.ToolHeaderForeground).
 		Bold(true),
 
 	PickerTitle: lipgloss.NewStyle().
