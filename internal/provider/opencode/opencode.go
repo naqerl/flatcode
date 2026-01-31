@@ -68,6 +68,17 @@ func (p *Provider) SendMessage(ctx context.Context, text string) error {
 			{"text": text, "type": "text"},
 		},
 	}
+
+	// Add model information if a model is selected
+	p.modelMu.RLock()
+	if p.model != nil {
+		bodyData["model"] = map[string]interface{}{
+			"modelID":    p.model.ModelID,
+			"providerID": p.model.ProviderID,
+		}
+	}
+	p.modelMu.RUnlock()
+
 	bodyJSON, err := json.Marshal(bodyData)
 	if err != nil {
 		return fmt.Errorf("marshaling message: %w", err)
