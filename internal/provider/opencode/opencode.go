@@ -319,14 +319,16 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 	var totalTokens int64
 	for _, m := range *msgResp.JSON200 {
 		// Try to get message info as UserMessage first, then AssistantMessage
-		var msgID, role string
+		var msgID, role, agentName string
 
 		if userMsg, err := m.Info.AsUserMessage(); err == nil {
 			msgID = userMsg.Id
 			role = userMsg.Role
+			agentName = userMsg.Agent
 		} else if assistantMsg, err := m.Info.AsAssistantMessage(); err == nil {
 			msgID = assistantMsg.Id
 			role = assistantMsg.Role
+			agentName = assistantMsg.Agent
 		} else {
 			// Skip messages we can't parse
 			continue
@@ -371,6 +373,7 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 						Role:     role,
 						Content:  toolDetails.String(),
 						ToolName: toolPart.Tool,
+						Agent:    agentName,
 					})
 				}
 			case "step-start":
@@ -465,6 +468,7 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 				Role:    role,
 				Content: textContent.String(),
 				Diffs:   messageDiffs,
+				Agent:   agentName,
 			})
 		}
 	}
@@ -852,9 +856,18 @@ func (p *Provider) parseEvent(line string) (provider.AgentEvent, error) {
 	case "message.part.updated":
 		return p.handleMessagePartUpdated(properties)
 	case "message.updated":
+		// Extract agent from info if available
+		var agentName string
+		if info, ok := properties["info"].(map[string]any); ok {
+			if agent, ok := info["agent"].(string); ok {
+				agentName = agent
+			}
+		}
 		return provider.AgentEvent{
 			Type: provider.EventTypeMessageComplete,
-			Data: nil,
+			Data: provider.MessagePartData{
+				Agent: agentName,
+			},
 		}, nil
 	case "message.part.added":
 		return provider.AgentEvent{
@@ -964,17 +977,28 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 		p.messageBuffer = nil
 		p.messageBufferMu.Unlock()
 
+		// Extract agent from info if available
+		var agentName string
+		if info, ok := properties["info"].(map[string]any); ok {
+			if agent, ok := info["agent"].(string); ok {
+				agentName = agent
+			}
+		}
+
 		if buffer != nil {
 			return provider.AgentEvent{
 				Type: provider.EventTypeMessageComplete,
 				Data: provider.MessagePartData{
 					Content: buffer.content.String(),
+					Agent:   agentName,
 				},
 			}, nil
 		}
 		return provider.AgentEvent{
 			Type: provider.EventTypeMessageComplete,
-			Data: provider.MessagePartData{},
+			Data: provider.MessagePartData{
+				Agent: agentName,
+			},
 		}, nil
 
 	default:
