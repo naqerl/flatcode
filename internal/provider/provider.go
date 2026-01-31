@@ -24,6 +24,15 @@ type AgentProvider interface {
 	// SetSession switches to an existing session by ID and returns message history
 	SetSession(ctx context.Context, sessionID string) ([]MessageInfo, error)
 
+	// Agent returns the current agent information
+	Agent() *AgentInfo
+
+	// ListAgents returns all available agents
+	ListAgents(ctx context.Context) ([]AgentInfo, error)
+
+	// SetAgent switches to an agent by name
+	SetAgent(ctx context.Context, agentName string) error
+
 	// Close closes the provider and cleans up resources
 	Close() error
 }

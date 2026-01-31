@@ -80,3 +80,10 @@ type MessageInfo struct {
 	Role    string // "user" or "assistant"
 	Content string
 }
+
+// AgentInfo contains information about an available agent
+type AgentInfo struct {
+	Name        string
+	Description string
+	Color       string
+}
