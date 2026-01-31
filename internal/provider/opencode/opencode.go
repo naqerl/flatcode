@@ -1004,9 +1004,19 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 	default:
 		// Handle tool calls or other part types
 		if tool, ok := part["tool"].(string); ok {
+			// Extract agent from info if available
+			var agentName string
+			if info, ok := properties["info"].(map[string]any); ok {
+				if agent, ok := info["agent"].(string); ok {
+					agentName = agent
+				}
+			}
 			return provider.AgentEvent{
 				Type: provider.EventTypeMessagePart,
-				Data: provider.MessagePartData{Tool: tool},
+				Data: provider.MessagePartData{
+					Tool:  tool,
+					Agent: agentName,
+				},
 			}, nil
 		}
 	}
