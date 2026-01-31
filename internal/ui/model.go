@@ -180,10 +180,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case spinner.TickMsg:
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
-		return m, cmd
+		// Continue ticking if still processing
+		if m.isProcessing {
+			return m, cmd
+		}
+		return m, nil
 	}
 
 	m.input, cmd = m.input.Update(msg)
+	// Continue spinner tick if processing
+	if m.isProcessing {
+		return m, tea.Batch(cmd, m.spinner.Tick)
+	}
 	return m, cmd
 }
 
@@ -380,7 +388,10 @@ func (m Model) handleEnter() (tea.Model, tea.Cmd) {
 	m.isProcessing = true
 
 	header := theme.Styles.UserHeader.Render("[YOU]")
-	return m, tea.Println(fmt.Sprintf("%s %s", header, content))
+	return m, tea.Batch(
+		tea.Println(fmt.Sprintf("%s %s", header, content)),
+		m.spinner.Tick,
+	)
 }
 
 func (m Model) loadAgents() tea.Cmd {
@@ -706,6 +717,7 @@ func (m Model) handleStatusEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 	switch data.Status {
 	case "busy":
 		m.isProcessing = true
+		return m, m.spinner.Tick
 	case "idle":
 		m.isProcessing = false
 	}
