@@ -52,6 +52,7 @@ var Colors = struct {
 // the application.
 var Styles = struct {
 	StatusLine          lipgloss.Style
+	StatusAgent         lipgloss.Style // Agent in status bar: LLM color + status background
 	UserHeader          lipgloss.Style // Only colors the [YOU] header
 	LLMHeader           lipgloss.Style // Only colors the [agent-name] header
 	ToolHeader          lipgloss.Style // Only colors the [tool:name] header
@@ -61,6 +62,12 @@ var Styles = struct {
 	StatusLine: lipgloss.NewStyle().
 		Foreground(Colors.StatusForeground).
 		Background(Colors.StatusBackground),
+
+	// Agent in status bar - combines LLM foreground with status background
+	StatusAgent: lipgloss.NewStyle().
+		Foreground(Colors.LLMHeaderForeground).
+		Background(Colors.StatusBackground).
+		Bold(true),
 
 	// Headers only - foreground color, no background
 	UserHeader: lipgloss.NewStyle().

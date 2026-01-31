@@ -9,6 +9,7 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/ai-shift/flatcode/internal/provider"
 	"github.com/ai-shift/flatcode/internal/ui/markdown"
 	"github.com/ai-shift/flatcode/internal/ui/picker"
@@ -576,65 +577,77 @@ func (m Model) View() tea.View {
 
 // renderStatusLine renders the status line at the bottom, taking full terminal width
 func (m Model) renderStatusLine() string {
-	var leftParts []string
-	var rightParts []string
-
 	// Left side: agent and model info
 	agentName := m.currentAgent
 	if agentName == "" {
 		agentName = m.defaultAgent
 	}
-	leftParts = append(leftParts, fmt.Sprintf("agent:%s", agentName))
+
+	// Build left parts - each with status background
+	var leftParts []string
+	// Agent with LLM color + status background
+	agentPart := theme.Styles.StatusAgent.Render(fmt.Sprintf("[%s]", agentName))
+	leftParts = append(leftParts, agentPart)
 
 	if m.currentModel != nil {
-		leftParts = append(leftParts, fmt.Sprintf("model:%s", m.currentModel.ModelID))
+		// Model with default status foreground + status background
+		modelPart := theme.Styles.StatusLine.Render(fmt.Sprintf("model:%s", m.currentModel.ModelID))
+		leftParts = append(leftParts, modelPart)
 	}
 
-	// Spinner when processing
 	if m.isProcessing {
-		leftParts = append(leftParts, m.spinner.View())
+		// Spinner with status background
+		spinnerPart := theme.Styles.StatusLine.Render(m.spinner.View())
+		leftParts = append(leftParts, spinnerPart)
 	}
 
-	// Right side: context usage and session title
+	// Right side: context usage
 	currentSession := m.provider.Session()
+	var rightParts []string
 	if currentSession != nil && currentSession.ContextLimit > 0 {
-		// Calculate context percentage
 		percentage := float64(currentSession.ContextUsed) / float64(currentSession.ContextLimit) * 100
-		rightParts = append(rightParts, fmt.Sprintf("ctx:%.0f%%", percentage))
+		ctxPart := theme.Styles.StatusLine.Render(fmt.Sprintf("ctx:%.0f%%", percentage))
+		rightParts = append(rightParts, ctxPart)
 	} else {
-		rightParts = append(rightParts, "ctx:--%")
+		ctxPart := theme.Styles.StatusLine.Render("ctx:--%")
+		rightParts = append(rightParts, ctxPart)
 	}
+
+	// Join left parts
+	leftText := strings.Join(leftParts, " | ")
 
 	// Session title (if there's room)
-	leftText := strings.Join(leftParts, " | ")
-	rightText := strings.Join(rightParts, " | ")
-
-	// Calculate available space for title
-	separator := " | "
-	minWidth := len(leftText) + len(rightText) + len(separator)
-
 	var titlePart string
 	if currentSession != nil && currentSession.Title != "" {
 		title := currentSession.Title
-		// Check if there's room for the title
-		if m.width > minWidth+len(title)+3 { // +3 for " | " separator
-			titlePart = " | " + title
+		separator := " | "
+		leftWidth := lipgloss.Width(leftText)
+		rightWidth := lipgloss.Width(strings.Join(rightParts, " | "))
+		separatorWidth := lipgloss.Width(separator)
+		minWidth := leftWidth + rightWidth + separatorWidth
+		if m.width > minWidth+len(title)+3 {
+			titlePart = " | " + theme.Styles.StatusLine.Render(title)
 		}
 	}
 
-	// Build final status line
+	// Build status line
 	statusText := leftText + titlePart
 
-	// Add padding to push right parts to the edge
-	remainingWidth := m.width - len(statusText) - len(rightText)
+	// Calculate padding
+	statusWidth := lipgloss.Width(statusText)
+	rightText := strings.Join(rightParts, " | ")
+	rightWidth := lipgloss.Width(rightText)
+	remainingWidth := m.width - statusWidth - rightWidth
+
 	if remainingWidth > 0 {
-		statusText += strings.Repeat(" ", remainingWidth) + rightText
+		// Add spaces with status background, then right parts
+		padding := theme.Styles.StatusLine.Render(strings.Repeat(" ", remainingWidth))
+		statusText += padding + rightText
 	} else {
 		statusText += " " + rightText
 	}
 
-	// Style with theme and ensure full width
-	return theme.Styles.StatusLine.Width(m.width).Render(statusText)
+	return statusText
 }
 
 // renderMarkdown renders markdown content to styled terminal output
