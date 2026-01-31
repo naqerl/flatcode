@@ -42,9 +42,6 @@ type AgentProvider interface {
 	// CurrentModel returns the currently selected model
 	CurrentModel() *ModelInfo
 
-	// GetSessionContextUsage returns the current context usage for the session
-	GetSessionContextUsage(ctx context.Context) (int64, error)
-
 	// ListCommands returns all available slash commands
 	ListCommands(ctx context.Context) ([]CommandInfo, error)
 
