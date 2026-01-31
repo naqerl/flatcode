@@ -529,7 +529,8 @@ func (m Model) renderMessage(role string, content string, toolName string) (stri
 	switch role {
 	case "user":
 		header := theme.Styles.UserHeader.Render("[YOU]")
-		return fmt.Sprintf("%s %s", header, content), tea.Println(fmt.Sprintf("%s %s", header, content))
+		renderedContent := m.renderMarkdown(content)
+		return fmt.Sprintf("%s %s", header, renderedContent), tea.Println(fmt.Sprintf("%s %s", header, renderedContent))
 	case "assistant":
 		agentLabel := m.getAgentLabel()
 		if toolName != "" {
