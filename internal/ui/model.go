@@ -8,9 +8,9 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/ai-shift/flatcode/internal/provider"
 	"github.com/ai-shift/flatcode/internal/ui/picker"
+	"github.com/ai-shift/flatcode/internal/ui/theme"
 )
 
 // sessionPickerItem wraps provider.SessionInfo to implement picker.Item
@@ -198,12 +198,14 @@ func (m Model) setSession(sessionID string, newSessionTitle string) (tea.Model, 
 		cmds = append(cmds, tea.Println(fmt.Sprintf("Session switched [to:%s]", newSessionTitle)))
 	}
 
-	// Print all messages from history
+	// Print all messages from history with colored headers only
 	for _, msg := range messages {
 		if msg.Role == "user" {
-			cmds = append(cmds, tea.Println(fmt.Sprintf("[YOU] %s", msg.Content)))
+			header := theme.Styles.UserHeader.Render("[YOU]")
+			cmds = append(cmds, tea.Println(fmt.Sprintf("%s %s", header, msg.Content)))
 		} else {
-			cmds = append(cmds, tea.Println(fmt.Sprintf("[%s] %s", m.getAgentLabel(), msg.Content)))
+			header := theme.Styles.LLMHeader.Render(fmt.Sprintf("[%s]", m.getAgentLabel()))
+			cmds = append(cmds, tea.Println(fmt.Sprintf("%s %s", header, msg.Content)))
 		}
 	}
 
@@ -309,7 +311,8 @@ func (m Model) handleEnter() (tea.Model, tea.Cmd) {
 	// Set processing state to show spinner
 	m.isProcessing = true
 
-	return m, tea.Println(fmt.Sprintf("[YOU] %s", content))
+	header := theme.Styles.UserHeader.Render("[YOU]")
+	return m, tea.Println(fmt.Sprintf("%s %s", header, content))
 }
 
 func (m Model) loadAgents() tea.Cmd {
@@ -329,7 +332,7 @@ func (m Model) loadAgents() tea.Cmd {
 func (m Model) handleSessionListLoaded(msg sessionListLoadedMsg) (tea.Model, tea.Cmd) {
 	// TODO: Picker factory should be passed via aggregation
 	// to the model
-	m.picker = picker.NewBubbleTea("Select Session", m.width, m.height)
+	m.picker = picker.New("Select Session", m.width, m.height)
 	items := make([]picker.Item, len(msg.sessions))
 	for i, s := range msg.sessions {
 		items[i] = sessionPickerItem{session: s}
@@ -356,7 +359,7 @@ func (m Model) showAgentPicker() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleAgentListLoaded(msg agentListLoadedMsg) (tea.Model, tea.Cmd) {
-	m.picker = picker.NewBubbleTea("Select Agent", m.width, m.height)
+	m.picker = picker.New("Select Agent", m.width, m.height)
 	items := make([]picker.Item, len(msg.agents))
 	for i, a := range msg.agents {
 		items[i] = agentPickerItem{agent: a}
@@ -414,7 +417,7 @@ func (m Model) showModelPicker() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleModelListLoaded(msg modelListLoadedMsg) (tea.Model, tea.Cmd) {
-	m.picker = picker.NewBubbleTea("Select Model", m.width, m.height)
+	m.picker = picker.New("Select Model", m.width, m.height)
 	items := make([]picker.Item, len(msg.models))
 	for i, model := range msg.models {
 		items[i] = modelPickerItem{model: model}
@@ -495,10 +498,12 @@ func (m Model) handleMessageComplete(evt provider.AgentEvent) (tea.Model, tea.Cm
 	}
 	agentLabel := m.getAgentLabel()
 	if data.Content != "" {
-		return m, tea.Println(fmt.Sprintf("[%s] %s", agentLabel, data.Content))
+		header := theme.Styles.LLMHeader.Render(fmt.Sprintf("[%s]", agentLabel))
+		return m, tea.Println(fmt.Sprintf("%s %s", header, data.Content))
 	}
 	if data.Tool != "" {
-		return m, tea.Println(fmt.Sprintf("[%s] [Tool: %s]", agentLabel, data.Tool))
+		header := theme.Styles.LLMHeader.Render(fmt.Sprintf("[%s]", agentLabel))
+		return m, tea.Println(fmt.Sprintf("%s [Tool: %s]", header, data.Tool))
 	}
 	return m, nil
 }
@@ -557,9 +562,6 @@ func (m Model) renderStatusLine() string {
 
 	statusText := strings.Join(parts, " | ")
 
-	// Style with lipgloss (subtle gray color)
-	style := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#666666"))
-
-	return style.Render(statusText)
+	// Style with theme
+	return theme.Styles.StatusLine.Render(statusText)
 }

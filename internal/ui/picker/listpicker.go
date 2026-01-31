@@ -7,14 +7,6 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
-)
-
-var (
-	titleStyle = lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#FFFDF5")).
-		Background(lipgloss.Color("#25A065")).
-		Padding(0, 1)
 )
 
 // listItem implements the list.Item interface and wraps our Item
@@ -37,7 +29,8 @@ type listPicker struct {
 	done   bool
 }
 
-func NewBubbleTea(title string, width, height int) Picker {
+// newListPicker is the private constructor for listPicker
+func newListPicker(title string, width, height int) Picker {
 	slog.Info("new bubble tea list picker", "title", title, "width", width, "height", height)
 	delegate := list.NewDefaultDelegate()
 	l := list.New([]list.Item{}, delegate, width, height)
@@ -54,9 +47,18 @@ func NewBubbleTea(title string, width, height int) Picker {
 		ForceQuit:            key.NewBinding(key.WithKeys("ctrl+c")),
 	}
 
-	return &listPicker{
+	picker := &listPicker{
 		list: l,
 	}
+
+	picker.list.SetDelegate(delegate)
+
+	return picker
+}
+
+// init function assigns the private constructor to the public New variable
+func init() {
+	New = newListPicker
 }
 
 func (p *listPicker) SetItems(items []Item) {

@@ -1,6 +1,8 @@
 package picker
 
-import tea "charm.land/bubbletea/v2"
+import (
+	tea "charm.land/bubbletea/v2"
+)
 
 // Item represents a selectable item in the picker
 type Item interface {
@@ -35,3 +37,7 @@ type Picker interface {
 	// IsDone returns true when selection is complete or cancelled
 	IsDone() bool
 }
+
+// New is the public constructor function variable that will be assigned
+// to the private implementation constructor in listpicker.go
+var New func(title string, width, height int) Picker
