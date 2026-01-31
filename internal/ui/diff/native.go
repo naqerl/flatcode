@@ -1,7 +1,6 @@
 package diff
 
 import (
-	"fmt"
 	"log/slog"
 	"time"
 
@@ -38,12 +37,8 @@ func (r *nativeRenderer) RenderDiff(before, after, filename string) (string, err
 
 	// Use unified diff format (same as delta output)
 	// textdiff.Unified returns the diff in unified format
-	result := textdiff.Unified(before, after)
-
-	// Add file headers if not present
-	if len(result) > 0 {
-		return fmt.Sprintf("--- %s\n+++ %s\n%s", filename, filename, result), nil
-	}
+	// TerminalColors adds ANSI color codes (red for deletions, green for insertions)
+	result := textdiff.Unified(before, after, textdiff.TerminalColors())
 
 	return result, nil
 }
