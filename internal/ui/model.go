@@ -262,9 +262,6 @@ func (m Model) setSession(sessionID string, newSessionTitle string) (tea.Model, 
 
 				// Use agent from message or default to "build"
 				author := msg.Agent
-				if author == "" {
-					author = "build"
-				}
 				patchInfo := fmt.Sprintf("patch %s +%d/-%d", fileDiff.File, fileDiff.Additions, fileDiff.Deletions)
 				fullContent := fmt.Sprintf("%s\n%s", patchInfo, renderedDiff)
 				cmds = append(cmds, m.PrintMessage(author, fullContent))
@@ -654,11 +651,7 @@ func (m Model) handleDiffEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 			renderedDiff = fmt.Sprintf("--- %s\n+++ %s\n", fileDiff.File, fileDiff.File)
 		}
 
-		// Use current agent or default to "build"
 		author := m.getAgentLabel()
-		if author == "" {
-			author = "build"
-		}
 		patchInfo := fmt.Sprintf("patch %s +%d/-%d", fileDiff.File, fileDiff.Additions, fileDiff.Deletions)
 		fullContent := fmt.Sprintf("%s\n%s", patchInfo, renderedDiff)
 		cmds = append(cmds, m.PrintMessage(author, fullContent))
