@@ -42,6 +42,9 @@ type AgentProvider interface {
 	// CurrentModel returns the currently selected model
 	CurrentModel() *ModelInfo
 
+	// GetSessionContextUsage returns the current context usage for the session
+	GetSessionContextUsage(ctx context.Context) (int64, error)
+
 	// Close closes the provider and cleans up resources
 	Close() error
 }
