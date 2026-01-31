@@ -19,7 +19,7 @@ func main() {
 		logFilePath = "/tmp/flatcode.log"
 	}
 
-	f, err := os.OpenFile(logFilePath, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0664)
+	f, err := os.OpenFile(logFilePath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0664)
 	if err != nil {
 		slog.Error("failed to open log file", "err", err)
 		os.Exit(1)

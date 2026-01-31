@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -470,6 +471,7 @@ func (p *Provider) subscribeToEvents() {
 				return
 			}
 			line := scanner.Text()
+			slog.Debug("received sse event", "raw", line)
 			event, err := p.parseEvent(line)
 			if err != nil {
 				p.events <- provider.AgentEvent{
