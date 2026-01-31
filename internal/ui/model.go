@@ -591,7 +591,7 @@ func (m Model) renderMessage(role string, content string, toolName string) (stri
 		}
 		header := theme.Styles.LLMHeader.Render(fmt.Sprintf("[%s]", agentLabel))
 		renderedContent := m.renderMarkdown(content)
-		return fmt.Sprintf("%s\n%s", header, renderedContent), tea.Println(fmt.Sprintf("%s\n%s", header, renderedContent))
+		return fmt.Sprintf("%s %s", header, renderedContent), tea.Println(fmt.Sprintf("%s %s", header, renderedContent))
 	default:
 		return content, tea.Println(content)
 	}
@@ -705,13 +705,11 @@ func (m Model) renderStatusLine() string {
 
 // renderMarkdown renders markdown content to styled terminal output
 func (m Model) renderMarkdown(content string) string {
-	if m.markdownRenderer == nil {
-		return strings.TrimSpace(content)
-	}
 	rendered, err := m.markdownRenderer.Render(content)
 	if err != nil {
 		slog.Error("failed to render markdown", "error", err)
-		return strings.TrimSpace(content)
+		return content
 	}
-	return strings.TrimSpace(rendered)
+	// Only trim leading whitespace, preserve internal formatting
+	return strings.TrimLeft(rendered, " \n\r\t")
 }
