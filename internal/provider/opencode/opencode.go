@@ -307,6 +307,13 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 		return nil, fmt.Errorf("failed to get messages: status %d", msgResp.StatusCode())
 	}
 
+	// Fetch session diff once for all patch parts
+	sessionDiffResp, _ := p.client.SessionDiffWithResponse(ctx, sessionID, nil)
+	var sessionFileDiffs []client.FileDiff
+	if sessionDiffResp != nil && sessionDiffResp.JSON200 != nil {
+		sessionFileDiffs = *sessionDiffResp.JSON200
+	}
+
 	// Convert messages to MessageInfo and calculate context usage
 	messages := make([]provider.MessageInfo, 0, len(*msgResp.JSON200))
 	var totalTokens int64
@@ -327,6 +334,7 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 
 		// Process all parts and build content representation
 		var textContent strings.Builder
+		var messageDiffs []provider.DiffData
 		for _, part := range m.Parts {
 			// Unmarshal to check the type field first
 			var partType struct {
@@ -411,11 +419,25 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 					textContent.WriteString(fmt.Sprintf("[Retry attempt %.0f]", retryPart.Attempt))
 				}
 			case "patch":
-				if patchPart, err := part.AsPatchPart(); err == nil {
-					if textContent.Len() > 0 {
-						textContent.WriteString("\n")
+				if _, err := part.AsPatchPart(); err == nil {
+					// Use pre-fetched session diff data - don't add text content
+					// The diffs will be rendered separately by the UI
+					if len(sessionFileDiffs) > 0 {
+						diffData := provider.DiffData{
+							Files: make([]provider.FileDiff, 0, len(sessionFileDiffs)),
+						}
+						for _, fd := range sessionFileDiffs {
+							diffData.Files = append(diffData.Files, provider.FileDiff{
+								File:      fd.File,
+								Before:    fd.Before,
+								After:     fd.After,
+								Additions: int(fd.Additions),
+								Deletions: int(fd.Deletions),
+							})
+						}
+						messageDiffs = append(messageDiffs, diffData)
 					}
-					textContent.WriteString(fmt.Sprintf("[Patch: %d files]", len(patchPart.Files)))
+					// Skip adding patch text - diffs will be rendered separately
 				}
 			case "snapshot":
 				if _, err := part.AsSnapshotPart(); err == nil {
@@ -442,6 +464,7 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 				ID:      msgID,
 				Role:    role,
 				Content: textContent.String(),
+				Diffs:   messageDiffs,
 			})
 		}
 	}
@@ -744,10 +767,7 @@ func (p *Provider) parseEvent(line string) (provider.AgentEvent, error) {
 			Data: provider.MessagePartData{},
 		}, nil
 	case "session.diff":
-		return provider.AgentEvent{
-			Type: provider.EventTypeDiff,
-			Data: nil,
-		}, nil
+		return p.handleSessionDiff(properties)
 	case "permission.asked":
 		if msg, ok := properties["message"].(string); ok {
 			return provider.AgentEvent{
@@ -873,4 +893,45 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 	}
 
 	return provider.AgentEvent{}, nil
+}
+
+// handleSessionDiff processes session.diff events and extracts file diffs
+func (p *Provider) handleSessionDiff(properties map[string]any) (provider.AgentEvent, error) {
+	diffData, ok := properties["diff"].([]any)
+	if !ok {
+		return provider.AgentEvent{}, nil
+	}
+
+	files := make([]provider.FileDiff, 0, len(diffData))
+	for _, item := range diffData {
+		diffItem, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+
+		fileDiff := provider.FileDiff{}
+
+		if file, ok := diffItem["file"].(string); ok {
+			fileDiff.File = file
+		}
+		if before, ok := diffItem["before"].(string); ok {
+			fileDiff.Before = before
+		}
+		if after, ok := diffItem["after"].(string); ok {
+			fileDiff.After = after
+		}
+		if additions, ok := diffItem["additions"].(float64); ok {
+			fileDiff.Additions = int(additions)
+		}
+		if deletions, ok := diffItem["deletions"].(float64); ok {
+			fileDiff.Deletions = int(deletions)
+		}
+
+		files = append(files, fileDiff)
+	}
+
+	return provider.AgentEvent{
+		Type: provider.EventTypeDiff,
+		Data: provider.DiffData{Files: files},
+	}, nil
 }

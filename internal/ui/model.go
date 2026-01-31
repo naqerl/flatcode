@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/ai-shift/flatcode/internal/provider"
+	"github.com/ai-shift/flatcode/internal/ui/diff"
 	"github.com/ai-shift/flatcode/internal/ui/markdown"
 	"github.com/ai-shift/flatcode/internal/ui/picker"
 	"github.com/ai-shift/flatcode/internal/ui/theme"
@@ -63,6 +64,7 @@ type Model struct {
 	spinner          spinner.Model       // Spinner for loading animation
 	isProcessing     bool                // Track if waiting for response
 	markdownRenderer *markdown.Renderer  // Markdown renderer for LLM responses
+	diffRenderer     diff.Renderer       // Diff renderer for patches and diffs
 }
 
 // NewModel creates a new TUI model
@@ -86,6 +88,9 @@ func NewModel(p provider.AgentProvider) Model {
 		slog.Error("failed to create markdown renderer", "error", err)
 	}
 
+	// Initialize diff renderer
+	diffRenderer := diff.New()
+
 	m := Model{
 		input:            ti,
 		width:            80,
@@ -98,6 +103,7 @@ func NewModel(p provider.AgentProvider) Model {
 		spinner:          sp,
 		isProcessing:     false,
 		markdownRenderer: renderer,
+		diffRenderer:     diffRenderer,
 	}
 	return m
 }
@@ -221,6 +227,23 @@ func (m Model) setSession(sessionID string, newSessionTitle string) (tea.Model, 
 
 		_, cmd := m.renderMessage(msg.Role, msg.Content, msg.ToolName)
 		cmds = append(cmds, cmd)
+
+		// Render any diffs associated with this message
+		for _, diffData := range msg.Diffs {
+			for _, fileDiff := range diffData.Files {
+				renderedDiff, err := m.diffRenderer.RenderDiff(fileDiff.Before, fileDiff.After, fileDiff.File)
+				if err != nil {
+					slog.Error("failed to render diff from history", "error", err, "file", fileDiff.File)
+					continue
+				}
+
+				// Format: [build] patch <filepath> stats
+				header := theme.Styles.LLMHeader.Render("[build]")
+				patchInfo := fmt.Sprintf("patch %s +%d/-%d", fileDiff.File, fileDiff.Additions, fileDiff.Deletions)
+				output := fmt.Sprintf("%s %s\n%s", header, patchInfo, renderedDiff)
+				cmds = append(cmds, tea.Println(output))
+			}
+		}
 	}
 
 	return m, tea.Batch(cmds...)
@@ -492,7 +515,7 @@ func (m Model) handleAgentEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 		return m.handleMessageComplete(evt)
 
 	case provider.EventTypeDiff:
-		return m, nil
+		return m.handleDiffEvent(evt)
 
 	case provider.EventTypeSessionUpdated:
 		return m, nil
@@ -522,6 +545,35 @@ func (m Model) handleMessageComplete(evt provider.AgentEvent) (tea.Model, tea.Cm
 	}
 
 	return m, nil
+}
+
+func (m Model) handleDiffEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
+	data, ok := evt.Data.(provider.DiffData)
+	if !ok {
+		return m, nil
+	}
+
+	var cmds []tea.Cmd
+
+	for _, fileDiff := range data.Files {
+		// Render the diff using delta
+		renderedDiff, err := m.diffRenderer.RenderDiff(fileDiff.Before, fileDiff.After, fileDiff.File)
+		if err != nil {
+			slog.Error("failed to render diff", "error", err, "file", fileDiff.File)
+			// Fallback to simple representation
+			renderedDiff = fmt.Sprintf("--- %s\n+++ %s\n", fileDiff.File, fileDiff.File)
+		}
+
+		// Format: [build] patch <filepath> stats
+		header := theme.Styles.LLMHeader.Render("[build]")
+		patchInfo := fmt.Sprintf("patch %s +%d/-%d", fileDiff.File, fileDiff.Additions, fileDiff.Deletions)
+
+		// Combine and print
+		output := fmt.Sprintf("%s %s\n%s", header, patchInfo, renderedDiff)
+		cmds = append(cmds, tea.Println(output))
+	}
+
+	return m, tea.Batch(cmds...)
 }
 
 // renderMessage renders a single message with appropriate header and formatting
