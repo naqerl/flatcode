@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/ai-shift/flatcode/internal/app"
 	"github.com/ai-shift/flatcode/internal/config"
+	"github.com/ai-shift/flatcode/internal/provider"
 	"github.com/ai-shift/flatcode/internal/provider/opencode"
 	"github.com/ai-shift/flatcode/internal/ui"
 )
@@ -34,8 +35,18 @@ func main() {
 	slog.Debug("test debug message")
 
 	cfg := config.MustLoad()
-	prov := opencode.New(cfg.ServerURL)
-	model := ui.NewModel(prov)
+
+	// Create provider based on configuration
+	var prov provider.AgentProvider
+	switch cfg.ProviderType {
+	case config.ProviderOpenCode:
+		prov = opencode.New(cfg.ServerURL)
+	default:
+		fmt.Printf("Unknown provider type: %s\n", cfg.ProviderType)
+		os.Exit(1)
+	}
+
+	model := ui.NewModel(prov, cfg.DiffRenderer)
 	program := tea.NewProgram(model)
 	application := app.New(prov, program)
 	if err := application.Run(); err != nil {
