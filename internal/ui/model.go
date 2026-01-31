@@ -706,12 +706,12 @@ func (m Model) renderStatusLine() string {
 // renderMarkdown renders markdown content to styled terminal output
 func (m Model) renderMarkdown(content string) string {
 	if m.markdownRenderer == nil {
-		return content
+		return strings.TrimSpace(content)
 	}
 	rendered, err := m.markdownRenderer.Render(content)
 	if err != nil {
 		slog.Error("failed to render markdown", "error", err)
-		return content
+		return strings.TrimSpace(content)
 	}
-	return rendered
+	return strings.TrimSpace(rendered)
 }
