@@ -89,26 +89,6 @@ func (a *Application) Shutdown() {
 	a.wg.Wait()
 }
 
-// SendMessage sends a message to the provider and handles errors
-func (a *Application) SendMessage(content string) error {
-	if content == "" {
-		return nil
-	}
-
-	// Send in background to not block the UI
-	go func() {
-		if err := a.provider.SendMessage(a.ctx, content); err != nil {
-			// Send error back to UI
-			a.program.Send(provider.AgentEvent{
-				Type: provider.EventTypeError,
-				Data: provider.ErrorData{Error: fmt.Sprintf("[CLI] Error sending message: %v", err)},
-			})
-		}
-	}()
-
-	return nil
-}
-
 // Context returns the application context
 func (a *Application) Context() context.Context {
 	return a.ctx

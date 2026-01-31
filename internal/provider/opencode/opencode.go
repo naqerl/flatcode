@@ -49,6 +49,7 @@ func (p *Provider) Init(ctx context.Context) error {
 }
 
 // SendMessage sends a user message to the agent
+// If it succeeds it emits EventTypeStatus with result status code
 func (p *Provider) SendMessage(ctx context.Context, text string) error {
 	if p.client == nil {
 		return fmt.Errorf("client not ready")
@@ -84,6 +85,7 @@ func (p *Provider) SendMessage(ctx context.Context, text string) error {
 
 // getOrCreateSession returns the current session or creates a new one if none exists
 func (p *Provider) getOrCreateSession(ctx context.Context) (*client.Session, error) {
+        // TODO: Session should be wrapped into own concurrency-safe type
 	p.sessionMu.RLock()
 	session := p.session
 	p.sessionMu.RUnlock()
@@ -121,6 +123,7 @@ func (p *Provider) Events() <-chan provider.AgentEvent {
 	return p.events
 }
 
+// TODO: Value instead of pointer should be returned
 // Session returns the current session info
 func (p *Provider) Session() *provider.SessionInfo {
 	p.sessionMu.RLock()
@@ -147,41 +150,6 @@ func (p *Provider) Close() error {
 	return nil
 }
 
-func (p *Provider) listSessions(directory string) {
-
-	resp, err := p.client.SessionListWithResponse(p.ctx, &client.SessionListParams{
-		Directory: &directory,
-	})
-	if err != nil {
-		p.events <- provider.AgentEvent{
-			Type: provider.EventTypeError,
-			Data: provider.ErrorData{Error: fmt.Sprintf("listing sessions: %v", err)},
-		}
-		return
-	}
-
-	if resp.JSON200 == nil || len(*resp.JSON200) == 0 {
-		p.events <- provider.AgentEvent{
-			Type: provider.EventTypeError,
-			Data: provider.ErrorData{Error: "no sessions found for this directory"},
-		}
-		return
-	}
-
-	sessions := *resp.JSON200
-	sort.Slice(sessions, func(i, j int) bool {
-		return sessions[i].Time.Updated > sessions[j].Time.Updated
-	})
-
-	p.sessionMu.Lock()
-	p.session = &sessions[0]
-	p.sessionMu.Unlock()
-	p.events <- provider.AgentEvent{
-		Type: provider.EventTypeConnected,
-		Data: provider.ConnectedData{Message: fmt.Sprintf("Selected session: %s (%s)", sessions[0].Title, sessions[0].Id)},
-	}
-}
-
 func (p *Provider) subscribeToEvents() {
 	resp, err := p.client.EventSubscribe(p.ctx, nil)
 	if err != nil {
@@ -192,11 +160,6 @@ func (p *Provider) subscribeToEvents() {
 		return
 	}
 	defer resp.Body.Close()
-
-	p.events <- provider.AgentEvent{
-		Type: provider.EventTypeConnected,
-		Data: provider.ConnectedData{Message: "Connected to event stream"},
-	}
 
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -217,7 +180,7 @@ func (p *Provider) subscribeToEvents() {
 			line := scanner.Text()
 			if event := p.parseEvent(line); event != nil {
 				select {
-				case p.events <- *event:
+				case p.events <- event:
 				case <-p.ctx.Done():
 					return
 				}
@@ -226,6 +189,8 @@ func (p *Provider) subscribeToEvents() {
 	}
 }
 
+// TODO: (value, err) instead of pointer should be returned
+// so the caller side can properly log the error
 func (p *Provider) parseEvent(line string) *provider.AgentEvent {
 	if !strings.HasPrefix(line, "data: ") {
 		return nil
