@@ -28,8 +28,6 @@ type Provider struct {
 	client          *client.ClientWithResponses
 	session         *client.Session
 	sessionMu       sync.RWMutex // Protects session field
-	contextUsed     int64
-	contextUsedMu   sync.RWMutex // Protects contextUsed field
 	agent           *provider.AgentInfo
 	agentMu         sync.RWMutex // Protects agent field
 	model           *modelInfo
@@ -171,72 +169,13 @@ func (p *Provider) Session() *provider.SessionInfo {
 		return nil
 	}
 
-	// Get context limit from current model
-	var contextLimit int64
-	p.modelMu.RLock()
-	if p.model != nil {
-		contextLimit = int64(p.model.ContextLimit)
-	}
-	p.modelMu.RUnlock()
-
-	// Get context usage
-	p.contextUsedMu.RLock()
-	contextUsed := p.contextUsed
-	p.contextUsedMu.RUnlock()
-
 	return &provider.SessionInfo{
-		ID:           p.session.Id,
-		Title:        p.session.Title,
-		Directory:    p.session.Directory,
-		CreatedAt:    time.Unix(int64(p.session.Time.Created), 0),
-		UpdatedAt:    time.Unix(int64(p.session.Time.Updated), 0),
-		ContextUsed:  contextUsed,
-		ContextLimit: contextLimit,
+		ID:        p.session.Id,
+		Title:     p.session.Title,
+		Directory: p.session.Directory,
+		CreatedAt: time.Unix(int64(p.session.Time.Created), 0),
+		UpdatedAt: time.Unix(int64(p.session.Time.Updated), 0),
 	}
-}
-
-// GetSessionContextUsage returns the current context usage for the session
-// by summing up tokens from all step-finish parts in the message history
-func (p *Provider) GetSessionContextUsage(ctx context.Context) (int64, error) {
-	p.sessionMu.RLock()
-	session := p.session
-	p.sessionMu.RUnlock()
-
-	if session == nil {
-		return 0, fmt.Errorf("no active session")
-	}
-
-	if p.client == nil {
-		return 0, fmt.Errorf("client not ready")
-	}
-
-	// Get message history
-	msgResp, err := p.client.SessionMessagesWithResponse(ctx, session.Id, nil)
-	if err != nil {
-		return 0, fmt.Errorf("getting messages: %w", err)
-	}
-
-	if msgResp.JSON200 == nil {
-		return 0, fmt.Errorf("failed to get messages: status %d", msgResp.StatusCode())
-	}
-
-	// Sum up tokens from all step-finish parts
-	var totalTokens int64
-	for _, m := range *msgResp.JSON200 {
-		for _, part := range m.Parts {
-			// Try to unmarshal as StepFinishPart to get token info
-			if finishPart, err := part.AsStepFinishPart(); err == nil {
-				// Sum all token types: input + output + reasoning + cache read + cache write
-				totalTokens += int64(finishPart.Tokens.Input)
-				totalTokens += int64(finishPart.Tokens.Output)
-				totalTokens += int64(finishPart.Tokens.Reasoning)
-				totalTokens += int64(finishPart.Tokens.Cache.Read)
-				totalTokens += int64(finishPart.Tokens.Cache.Write)
-			}
-		}
-	}
-
-	return totalTokens, nil
 }
 
 // ListSessions returns all available sessions in the current working directory
@@ -316,9 +255,8 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 		sessionFileDiffs = *sessionDiffResp.JSON200
 	}
 
-	// Convert messages to MessageInfo and calculate context usage
+	// Convert messages to MessageInfo
 	messages := make([]provider.MessageInfo, 0, len(*msgResp.JSON200))
-	var totalTokens int64
 	for _, m := range *msgResp.JSON200 {
 		// Try to get message info as UserMessage first, then AssistantMessage
 		var msgID, role, agentName string
@@ -382,14 +320,7 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 				// Skip step start markers
 				continue
 			case "step-finish":
-				// Extract token usage from step-finish parts
-				if finishPart, err := part.AsStepFinishPart(); err == nil {
-					totalTokens += int64(finishPart.Tokens.Input)
-					totalTokens += int64(finishPart.Tokens.Output)
-					totalTokens += int64(finishPart.Tokens.Reasoning)
-					totalTokens += int64(finishPart.Tokens.Cache.Read)
-					totalTokens += int64(finishPart.Tokens.Cache.Write)
-				}
+				// Skip step finish markers
 				continue
 			case "reasoning":
 				if reasoningPart, err := part.AsReasoningPart(); err == nil {
@@ -474,11 +405,6 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 			})
 		}
 	}
-
-	// Store the calculated context usage
-	p.contextUsedMu.Lock()
-	p.contextUsed = totalTokens
-	p.contextUsedMu.Unlock()
 
 	return messages, nil
 }

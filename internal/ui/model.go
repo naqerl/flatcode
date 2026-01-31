@@ -785,38 +785,18 @@ func (m Model) renderStatusLine() string {
 	styledSeparator := separatorStyle.Render(" | ")
 	leftText := strings.Join(leftParts, styledSeparator)
 
-	// Right side: context usage
+	// Right side: session title
 	currentSession := m.provider.Session()
-	var rightParts []string
-	if currentSession != nil && currentSession.ContextLimit > 0 {
-		percentage := float64(currentSession.ContextUsed) / float64(currentSession.ContextLimit) * 100
-		ctxPart := theme.Styles.StatusLine.Render(fmt.Sprintf("ctx:%.0f%%", percentage))
-		rightParts = append(rightParts, ctxPart)
-	} else {
-		ctxPart := theme.Styles.StatusLine.Render("ctx:--%")
-		rightParts = append(rightParts, ctxPart)
-	}
-
-	// Session title (if there's room)
-	var titlePart string
+	var rightText string
 	if currentSession != nil && currentSession.Title != "" {
-		title := currentSession.Title
-		separator := " | "
-		leftWidth := lipgloss.Width(leftText)
-		rightWidth := lipgloss.Width(strings.Join(rightParts, styledSeparator))
-		separatorWidth := lipgloss.Width(separator)
-		minWidth := leftWidth + rightWidth + separatorWidth
-		if m.width > minWidth+len(title)+3 {
-			titlePart = styledSeparator + theme.Styles.StatusLine.Render(title)
-		}
+		rightText = theme.Styles.StatusLine.Render(currentSession.Title)
 	}
 
 	// Build status line
-	statusText := leftText + titlePart
+	statusText := leftText
 
 	// Calculate padding
 	statusWidth := lipgloss.Width(statusText)
-	rightText := strings.Join(rightParts, styledSeparator)
 	rightWidth := lipgloss.Width(rightText)
 	remainingWidth := m.width - statusWidth - rightWidth
 
