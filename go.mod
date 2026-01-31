@@ -53,4 +53,5 @@ require (
 	golang.org/x/sys v0.38.0 // indirect
 	golang.org/x/term v0.31.0 // indirect
 	golang.org/x/text v0.24.0 // indirect
+	znkr.io/diff v1.0.0-beta.4 // indirect
 )
