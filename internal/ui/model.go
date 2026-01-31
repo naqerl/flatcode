@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"strings"
 
+	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/ai-shift/flatcode/internal/provider"
 	"github.com/ai-shift/flatcode/internal/ui/picker"
 )
@@ -55,6 +57,8 @@ type Model struct {
 	currentAgent string              // Current agent name
 	defaultAgent string              // Default agent name (for placeholder)
 	currentModel *provider.ModelInfo // Current model info
+	spinner      spinner.Model       // Spinner for loading animation
+	isProcessing bool                // Track if waiting for response
 }
 
 // NewModel creates a new TUI model
@@ -63,9 +67,14 @@ type Model struct {
 func NewModel(p provider.AgentProvider) Model {
 	ti := textinput.New()
 	ti.Placeholder = "Your prompt..."
+	ti.Prompt = "> "
 	ti.Focus()
 
 	ctx, cancel := context.WithCancel(context.Background())
+
+	// Initialize spinner
+	sp := spinner.New()
+	sp.Spinner = spinner.Dot
 
 	m := Model{
 		input:        ti,
@@ -76,23 +85,10 @@ func NewModel(p provider.AgentProvider) Model {
 		cancel:       cancel,
 		defaultAgent: "default",
 		currentAgent: "default",
+		spinner:      sp,
+		isProcessing: false,
 	}
-	m.updatePromptPrefix()
 	return m
-}
-
-// updatePromptPrefix updates the prompt prefix based on current agent and model
-func (m *Model) updatePromptPrefix() {
-	agentName := m.currentAgent
-	if agentName == "" {
-		agentName = m.defaultAgent
-	}
-
-	if m.currentModel != nil {
-		m.input.Prompt = fmt.Sprintf("[%s:%s] < ", agentName, m.currentModel.ModelID)
-	} else {
-		m.input.Prompt = fmt.Sprintf("[%s] < ", agentName)
-	}
 }
 
 // Init initializes the model
@@ -100,6 +96,7 @@ func (m Model) Init() tea.Cmd {
 	return tea.Batch(
 		textinput.Blink,
 		m.initProvider(),
+		m.spinner.Tick,
 	)
 }
 
@@ -149,6 +146,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyPressMsg:
 		return m.handleKeyPress(msg)
+
+	case spinner.TickMsg:
+		var cmd tea.Cmd
+		m.spinner, cmd = m.spinner.Update(msg)
+		return m, cmd
 	}
 
 	m.input, cmd = m.input.Update(msg)
@@ -304,6 +306,9 @@ func (m Model) handleEnter() (tea.Model, tea.Cmd) {
 		return m, tea.Println(fmt.Sprintf("[ERROR] %v", err))
 	}
 
+	// Set processing state to show spinner
+	m.isProcessing = true
+
 	return m, tea.Println(fmt.Sprintf("[YOU] %s", content))
 }
 
@@ -370,7 +375,6 @@ func (m Model) setAgent(agentName string) (tea.Model, tea.Cmd) {
 	m.currentAgent = agentName
 	// Clear current model when switching agents (model is per-agent)
 	m.currentModel = nil
-	m.updatePromptPrefix()
 
 	return m, tea.Println(fmt.Sprintf("Agent switched [to:%s]", agentName))
 }
@@ -390,7 +394,6 @@ func (m Model) handleAgentsInitialized(msg agentsInitializedMsg) (tea.Model, tea
 				ModelID:    firstAgent.ModelID,
 			}
 		}
-		m.updatePromptPrefix()
 	}
 	return m, nil
 }
@@ -439,7 +442,6 @@ func (m Model) setModel(modelSlug string) (tea.Model, tea.Cmd) {
 		ProviderID: providerID,
 		ModelID:    modelID,
 	}
-	m.updatePromptPrefix()
 
 	return m, tea.Println(fmt.Sprintf("Model switched [to:%s]", modelSlug))
 }
@@ -455,7 +457,7 @@ func (m Model) getAgentLabel() string {
 func (m Model) handleAgentEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 	switch evt.Type {
 	case provider.EventTypeMessagePart:
-		return m.handleMessagePart(evt)
+		return m, nil
 
 	case provider.EventTypePermissionRequest:
 		return m, nil
@@ -464,13 +466,13 @@ func (m Model) handleAgentEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case provider.EventTypeStatus:
-		return m, nil
+		return m.handleStatusEvent(evt)
 
 	case provider.EventTypeError:
 		return m, nil
 
 	case provider.EventTypeMessageComplete:
-		return m, nil
+		return m.handleMessageComplete(evt)
 
 	case provider.EventTypeDiff:
 		return m, nil
@@ -486,7 +488,7 @@ func (m Model) handleAgentEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) handleMessagePart(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
+func (m Model) handleMessageComplete(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 	data, ok := evt.Data.(provider.MessagePartData)
 	if !ok {
 		return m, nil
@@ -498,7 +500,23 @@ func (m Model) handleMessagePart(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 	if data.Tool != "" {
 		return m, tea.Println(fmt.Sprintf("[%s] [Tool: %s]", agentLabel, data.Tool))
 	}
-	return m, tea.Println(fmt.Sprintf("[%s] [New message part]", agentLabel))
+	return m, nil
+}
+
+func (m Model) handleStatusEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
+	data, ok := evt.Data.(provider.StatusData)
+	if !ok {
+		return m, nil
+	}
+
+	switch data.Status {
+	case "busy":
+		m.isProcessing = true
+	case "idle":
+		m.isProcessing = false
+	}
+
+	return m, nil
 }
 
 // View renders the UI
@@ -506,5 +524,42 @@ func (m Model) View() tea.View {
 	if m.showPicker {
 		return m.picker.View()
 	}
-	return tea.NewView(m.input.View())
+
+	// Build the view with input and status line
+	var view strings.Builder
+	view.WriteString(m.input.View())
+	view.WriteString("\n")
+	view.WriteString(m.renderStatusLine())
+
+	return tea.NewView(view.String())
+}
+
+// renderStatusLine renders the status line at the bottom
+func (m Model) renderStatusLine() string {
+	var parts []string
+
+	// Agent info
+	agentName := m.currentAgent
+	if agentName == "" {
+		agentName = m.defaultAgent
+	}
+	parts = append(parts, fmt.Sprintf("agent:%s", agentName))
+
+	// Model info
+	if m.currentModel != nil {
+		parts = append(parts, fmt.Sprintf("model:%s", m.currentModel.ModelID))
+	}
+
+	// Spinner when processing
+	if m.isProcessing {
+		parts = append(parts, m.spinner.View())
+	}
+
+	statusText := strings.Join(parts, " | ")
+
+	// Style with lipgloss (subtle gray color)
+	style := lipgloss.NewStyle().
+		Foreground(lipgloss.Color("#666666"))
+
+	return style.Render(statusText)
 }
