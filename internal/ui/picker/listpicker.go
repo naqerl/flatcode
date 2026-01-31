@@ -1,8 +1,10 @@
 package picker
 
 import (
+	"fmt"
 	"log/slog"
 
+	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -20,9 +22,10 @@ type listItem struct {
 	title       string
 	description string
 	id          string
+	index       int
 }
 
-func (i listItem) Title() string       { return i.title }
+func (i listItem) Title() string       { return fmt.Sprintf("(%d) %s", i.index, i.title) }
 func (i listItem) Description() string { return i.description }
 func (i listItem) ID() string          { return i.id }
 func (i listItem) FilterValue() string { return i.title }
@@ -38,6 +41,19 @@ func NewBubbleTea(title string, width, height int) Picker {
 	slog.Info("new bubble tea list picker", "title", title, "width", width, "height", height)
 	delegate := list.NewDefaultDelegate()
 	l := list.New([]list.Item{}, delegate, width, height)
+
+	// Configure custom keymap for tmux-like behavior
+	l.KeyMap = list.KeyMap{
+		CursorUp:             key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/k", "up")),
+		CursorDown:           key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↓/j", "down")),
+		Filter:               key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "search")),
+		ClearFilter:          key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "clear")),
+		CancelWhileFiltering: key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "cancel")),
+		AcceptWhileFiltering: key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "apply")),
+		Quit:                 key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc/q", "quit")),
+		ForceQuit:            key.NewBinding(key.WithKeys("ctrl+c")),
+	}
+
 	return &listPicker{
 		list: l,
 	}
@@ -50,6 +66,7 @@ func (p *listPicker) SetItems(items []Item) {
 			title:       item.Title(),
 			description: item.Description(),
 			id:          item.ID(),
+			index:       i,
 		}
 	}
 	p.list.SetItems(listItems)
@@ -70,15 +87,38 @@ func (p *listPicker) Init() tea.Cmd {
 func (p *listPicker) Update(msg tea.Msg) (Picker, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
-		// Handle selection when not filtering
-		if msg.String() == "enter" && p.list.FilterState() != list.Filtering {
-			if i, ok := p.list.SelectedItem().(listItem); ok {
-				p.result = &Result{ID: i.id, Title: i.title}
+		// Only handle these keys when not filtering
+		if p.list.FilterState() != list.Filtering {
+			// Handle selection with enter
+			if msg.String() == "enter" {
+				if i, ok := p.list.SelectedItem().(listItem); ok {
+					p.result = &Result{ID: i.id, Title: i.title}
+					p.done = true
+					return p, nil
+				}
+			}
+
+			// Handle q to quit
+			if msg.String() == "q" {
 				p.done = true
 				return p, nil
 			}
+
+			// Handle number keys 0-9 for fast selection
+			if idx, ok := parseNumberKey(msg.String()); ok {
+				items := p.list.Items()
+				if idx < len(items) {
+					p.list.Select(idx)
+					if i, ok := p.list.SelectedItem().(listItem); ok {
+						p.result = &Result{ID: i.id, Title: i.title}
+						p.done = true
+						return p, nil
+					}
+				}
+			}
 		}
-		// Handle cancellation
+
+		// Handle cancellation (works in both filtering and normal mode)
 		if msg.String() == "esc" || msg.String() == "ctrl+c" {
 			p.done = true
 			return p, nil
@@ -90,6 +130,17 @@ func (p *listPicker) Update(msg tea.Msg) (Picker, tea.Cmd) {
 	var cmd tea.Cmd
 	p.list, cmd = p.list.Update(msg)
 	return p, cmd
+}
+
+// parseNumberKey converts a key string to an index (0-9)
+func parseNumberKey(key string) (int, bool) {
+	if len(key) != 1 {
+		return 0, false
+	}
+	if key[0] >= '0' && key[0] <= '9' {
+		return int(key[0] - '0'), true
+	}
+	return 0, false
 }
 
 func (p *listPicker) View() tea.View {
