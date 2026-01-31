@@ -110,21 +110,34 @@ func (m Model) handlePickerUpdate(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.picker.IsDone() {
 		m.showPicker = false
 		if result := m.picker.GetResult(); result != nil {
-			return m.setSession(result.ID)
+			return m.setSession(result.ID, result.Title)
 		}
 	}
 
 	return m, cmd
 }
 
-func (m Model) setSession(sessionID string) (tea.Model, tea.Cmd) {
+func (m Model) setSession(sessionID string, newSessionTitle string) (tea.Model, tea.Cmd) {
+	// Get current session title before switching
+	var fromTitle string
+	if currentSession := m.provider.Session(); currentSession != nil {
+		fromTitle = currentSession.Title
+	}
+
 	messages, err := m.provider.SetSession(m.ctx, sessionID)
 	if err != nil {
 		return m, tea.Println(fmt.Sprintf("[ERROR] Failed to set session: %v", err))
 	}
 
-	// Print all messages from history
+	// Print session switch message
 	var cmds []tea.Cmd
+	if fromTitle != "" {
+		cmds = append(cmds, tea.Println(fmt.Sprintf("Session switched [from:%s] [to:%s]", fromTitle, newSessionTitle)))
+	} else {
+		cmds = append(cmds, tea.Println(fmt.Sprintf("Session switched [to:%s]", newSessionTitle)))
+	}
+
+	// Print all messages from history
 	for _, msg := range messages {
 		if msg.Role == "user" {
 			cmds = append(cmds, tea.Println(fmt.Sprintf("[YOU] %s", msg.Content)))
