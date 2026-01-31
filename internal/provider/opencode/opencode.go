@@ -16,20 +16,28 @@ import (
 	"github.com/ai-shift/flatcode/internal/provider/opencode/client"
 )
 
+// messageBuffer accumulates text chunks for a message being streamed
+type messageBuffer struct {
+	messageID string
+	content   strings.Builder
+}
+
 // Provider implements the provider.AgentProvider interface for OpenCode
 type Provider struct {
-	client    *client.ClientWithResponses
-	session   *client.Session
-	sessionMu sync.RWMutex // Protects session field
-	agent     *provider.AgentInfo
-	agentMu   sync.RWMutex // Protects agent field
-	model     *provider.ModelInfo
-	modelMu   sync.RWMutex // Protects model field
-	events    chan provider.AgentEvent
-	ctx       context.Context
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
-	serverURL string
+	client          *client.ClientWithResponses
+	session         *client.Session
+	sessionMu       sync.RWMutex // Protects session field
+	agent           *provider.AgentInfo
+	agentMu         sync.RWMutex // Protects agent field
+	model           *provider.ModelInfo
+	modelMu         sync.RWMutex // Protects model field
+	events          chan provider.AgentEvent
+	ctx             context.Context
+	cancel          context.CancelFunc
+	wg              sync.WaitGroup
+	serverURL       string
+	messageBuffer   *messageBuffer // Accumulates message chunks
+	messageBufferMu sync.Mutex     // Protects messageBuffer
 }
 
 // NewProvider creates a new OpenCode provider
@@ -523,20 +531,7 @@ func (p *Provider) parseEvent(line string) (provider.AgentEvent, error) {
 
 	switch eventType {
 	case "message.part.updated":
-		if content, ok := properties["content"].(string); ok {
-			return provider.AgentEvent{
-				Type: provider.EventTypeMessagePart,
-				Data: provider.MessagePartData{Content: content},
-			}, nil
-		}
-		if part, ok := properties["part"].(map[string]any); ok {
-			if tool, ok := part["tool"].(string); ok {
-				return provider.AgentEvent{
-					Type: provider.EventTypeMessagePart,
-					Data: provider.MessagePartData{Tool: tool},
-				}, nil
-			}
-		}
+		return p.handleMessagePartUpdated(properties)
 	case "message.updated":
 		return provider.AgentEvent{
 			Type: provider.EventTypeMessageComplete,
@@ -599,4 +594,82 @@ func (p *Provider) parseEvent(line string) (provider.AgentEvent, error) {
 		Type: provider.EventTypeStatus,
 		Data: provider.StatusData{Status: eventType},
 	}, nil
+}
+
+// handleMessagePartUpdated processes message part events and accumulates content
+// until step-finish is received, then returns the complete message
+func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider.AgentEvent, error) {
+	part, ok := properties["part"].(map[string]any)
+	if !ok {
+		// Try to handle legacy format with direct content
+		if content, ok := properties["content"].(string); ok {
+			return provider.AgentEvent{
+				Type: provider.EventTypeMessagePart,
+				Data: provider.MessagePartData{Content: content},
+			}, nil
+		}
+		return provider.AgentEvent{}, nil
+	}
+
+	partType, _ := part["type"].(string)
+	messageID, _ := part["messageID"].(string)
+
+	switch partType {
+	case "step-start":
+		// Start accumulating a new message
+		p.messageBufferMu.Lock()
+		p.messageBuffer = &messageBuffer{
+			messageID: messageID,
+		}
+		p.messageBufferMu.Unlock()
+		return provider.AgentEvent{}, nil
+
+	case "text":
+		// Accumulate text delta
+		p.messageBufferMu.Lock()
+		defer p.messageBufferMu.Unlock()
+
+		if p.messageBuffer == nil {
+			// No buffer, create one
+			p.messageBuffer = &messageBuffer{
+				messageID: messageID,
+			}
+		}
+
+		if delta, ok := properties["delta"].(string); ok {
+			p.messageBuffer.content.WriteString(delta)
+		}
+		return provider.AgentEvent{}, nil
+
+	case "step-finish":
+		// Message is complete, return accumulated content
+		p.messageBufferMu.Lock()
+		buffer := p.messageBuffer
+		p.messageBuffer = nil
+		p.messageBufferMu.Unlock()
+
+		if buffer != nil {
+			return provider.AgentEvent{
+				Type: provider.EventTypeMessageComplete,
+				Data: provider.MessagePartData{
+					Content: buffer.content.String(),
+				},
+			}, nil
+		}
+		return provider.AgentEvent{
+			Type: provider.EventTypeMessageComplete,
+			Data: provider.MessagePartData{},
+		}, nil
+
+	default:
+		// Handle tool calls or other part types
+		if tool, ok := part["tool"].(string); ok {
+			return provider.AgentEvent{
+				Type: provider.EventTypeMessagePart,
+				Data: provider.MessagePartData{Tool: tool},
+			}, nil
+		}
+	}
+
+	return provider.AgentEvent{}, nil
 }
