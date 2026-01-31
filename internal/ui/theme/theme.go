@@ -17,6 +17,36 @@ func getColor(light, dark string) color.Color {
 	return lightDark(lipgloss.Color(light), lipgloss.Color(dark))
 }
 
+// Terminal ANSI colors (0-15) that respect user's terminal theme
+var TerminalColors = []color.Color{
+	lipgloss.Color("1"),  // Red
+	lipgloss.Color("2"),  // Green
+	lipgloss.Color("3"),  // Yellow
+	lipgloss.Color("4"),  // Blue
+	lipgloss.Color("5"),  // Magenta
+	lipgloss.Color("6"),  // Cyan
+	lipgloss.Color("9"),  // Bright Red
+	lipgloss.Color("10"), // Bright Green
+	lipgloss.Color("11"), // Bright Yellow
+	lipgloss.Color("12"), // Bright Blue
+	lipgloss.Color("13"), // Bright Magenta
+	lipgloss.Color("14"), // Bright Cyan
+}
+
+// ToColor returns a consistent terminal color for a given string (author name, agent name, etc.)
+func ToColor(s string) color.Color {
+	if s == "" {
+		return TerminalColors[0] // Default color
+	}
+	// Simple hash-based selection for consistency
+	hash := 0
+	for _, c := range s {
+		hash = int(c) + (hash << 6) + (hash << 16) - hash
+	}
+	idx := (hash & 0x7FFFFFFF) % len(TerminalColors)
+	return TerminalColors[idx]
+}
+
 // Colors defines the color palette that adapts to terminal theme settings.
 // Colors are selected based on whether the terminal uses a light or dark theme.
 var Colors = struct {
