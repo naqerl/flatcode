@@ -19,6 +19,15 @@ func (s sessionPickerItem) Title() string       { return s.session.Title }
 func (s sessionPickerItem) Description() string { return s.session.Directory }
 func (s sessionPickerItem) ID() string          { return s.session.ID }
 
+// agentPickerItem wraps provider.AgentInfo to implement picker.Item
+type agentPickerItem struct {
+	agent provider.AgentInfo
+}
+
+func (a agentPickerItem) Title() string       { return a.agent.Name }
+func (a agentPickerItem) Description() string { return a.agent.Description }
+func (a agentPickerItem) ID() string          { return a.agent.Name }
+
 // Model represents the TUI application state
 type Model struct {
 	input        textinput.Model
@@ -29,7 +38,10 @@ type Model struct {
 	cancel       context.CancelFunc
 	picker       picker.Picker
 	showPicker   bool
-	ctrlXPressed bool // Tracks if Ctrl+X was pressed
+	pickerType   string // "session" or "agent"
+	ctrlXPressed bool   // Tracks if Ctrl+X was pressed
+	currentAgent string // Current agent name
+	defaultAgent string // Default agent name (for placeholder)
 }
 
 // NewModel creates a new TUI model
@@ -42,14 +54,27 @@ func NewModel(p provider.AgentProvider) Model {
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	return Model{
-		input:    ti,
-		width:    80,
-		height:   24,
-		provider: p,
-		ctx:      ctx,
-		cancel:   cancel,
+	m := Model{
+		input:        ti,
+		width:        80,
+		height:       24,
+		provider:     p,
+		ctx:          ctx,
+		cancel:       cancel,
+		defaultAgent: "default",
+		currentAgent: "default",
 	}
+	m.updatePromptPrefix()
+	return m
+}
+
+// updatePromptPrefix updates the prompt prefix based on current agent
+func (m *Model) updatePromptPrefix() {
+	agentName := m.currentAgent
+	if agentName == "" {
+		agentName = m.defaultAgent
+	}
+	m.input.Prompt = fmt.Sprintf("[%s] < ", agentName)
 }
 
 // Init initializes the model
@@ -95,6 +120,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case sessionListLoadedMsg:
 		return m.handleSessionListLoaded(msg)
 
+	case agentListLoadedMsg:
+		return m.handleAgentListLoaded(msg)
+
+	case agentsInitializedMsg:
+		return m.handleAgentsInitialized(msg)
+
 	case tea.KeyPressMsg:
 		return m.handleKeyPress(msg)
 	}
@@ -110,6 +141,9 @@ func (m Model) handlePickerUpdate(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.picker.IsDone() {
 		m.showPicker = false
 		if result := m.picker.GetResult(); result != nil {
+			if m.pickerType == "agent" {
+				return m.setAgent(result.ID)
+			}
 			return m.setSession(result.ID, result.Title)
 		}
 	}
@@ -142,7 +176,7 @@ func (m Model) setSession(sessionID string, newSessionTitle string) (tea.Model, 
 		if msg.Role == "user" {
 			cmds = append(cmds, tea.Println(fmt.Sprintf("[YOU] %s", msg.Content)))
 		} else {
-			cmds = append(cmds, tea.Println(fmt.Sprintf("[LLM] %s", msg.Content)))
+			cmds = append(cmds, tea.Println(fmt.Sprintf("[%s] %s", m.getAgentLabel(), msg.Content)))
 		}
 	}
 
@@ -166,10 +200,13 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// If Ctrl+X was pressed, check for the next key
 	if m.ctrlXPressed {
 		m.ctrlXPressed = false // Reset the prefix
-		if msg.String() == "s" {
+		switch msg.String() {
+		case "s":
 			return m.showSessionPicker()
+		case "a":
+			return m.showAgentPicker()
 		}
-		// If it's not 's', just ignore and continue
+		// If it's not 's' or 'a', just ignore and continue
 	}
 
 	if msg.String() == "enter" {
@@ -212,6 +249,16 @@ type sessionListLoadedMsg struct {
 	sessions []provider.SessionInfo
 }
 
+// agentListLoadedMsg is sent when agents are loaded
+type agentListLoadedMsg struct {
+	agents []provider.AgentInfo
+}
+
+// agentsInitializedMsg is sent when agents are loaded on startup
+type agentsInitializedMsg struct {
+	agents []provider.AgentInfo
+}
+
 func (m Model) handleEnter() (tea.Model, tea.Cmd) {
 	content := m.input.Value()
 	if content == "" {
@@ -228,6 +275,20 @@ func (m Model) handleEnter() (tea.Model, tea.Cmd) {
 	return m, tea.Println(fmt.Sprintf("[YOU] %s", content))
 }
 
+func (m Model) loadAgents() tea.Cmd {
+	return func() tea.Msg {
+		agents, err := m.provider.ListAgents(m.ctx)
+		if err != nil {
+			return provider.AgentEvent{
+				Type: provider.EventTypeError,
+				Data: provider.ErrorData{Error: fmt.Sprintf("[CLI] Error loading agents: %v", err)},
+			}
+		}
+
+		return agentsInitializedMsg{agents: agents}
+	}
+}
+
 func (m Model) handleSessionListLoaded(msg sessionListLoadedMsg) (tea.Model, tea.Cmd) {
 	// TODO: Picker factory should be passed via aggregation
 	// to the model
@@ -237,8 +298,68 @@ func (m Model) handleSessionListLoaded(msg sessionListLoadedMsg) (tea.Model, tea
 		items[i] = sessionPickerItem{session: s}
 	}
 	m.picker.SetItems(items)
+	m.pickerType = "session"
 	m.showPicker = true
 	return m, nil
+}
+
+func (m Model) showAgentPicker() (tea.Model, tea.Cmd) {
+	// Load agents asynchronously
+	return m, func() tea.Msg {
+		agents, err := m.provider.ListAgents(m.ctx)
+		if err != nil {
+			return provider.AgentEvent{
+				Type: provider.EventTypeError,
+				Data: provider.ErrorData{Error: fmt.Sprintf("[CLI] Error loading agents: %v", err)},
+			}
+		}
+
+		return agentListLoadedMsg{agents: agents}
+	}
+}
+
+func (m Model) handleAgentListLoaded(msg agentListLoadedMsg) (tea.Model, tea.Cmd) {
+	m.picker = picker.NewBubbleTea("Select Agent", m.width, m.height)
+	items := make([]picker.Item, len(msg.agents))
+	for i, a := range msg.agents {
+		items[i] = agentPickerItem{agent: a}
+	}
+	m.picker.SetItems(items)
+	m.pickerType = "agent"
+	m.showPicker = true
+	return m, nil
+}
+
+func (m Model) setAgent(agentName string) (tea.Model, tea.Cmd) {
+	if err := m.provider.SetAgent(m.ctx, agentName); err != nil {
+		return m, tea.Println(fmt.Sprintf("[ERROR] Failed to set agent: %v", err))
+	}
+
+	m.currentAgent = agentName
+	m.updatePromptPrefix()
+
+	return m, tea.Println(fmt.Sprintf("Agent switched [to:%s]", agentName))
+}
+
+func (m Model) handleAgentsInitialized(msg agentsInitializedMsg) (tea.Model, tea.Cmd) {
+	if len(msg.agents) > 0 {
+		// Use the first agent
+		firstAgent := msg.agents[0]
+		if err := m.provider.SetAgent(m.ctx, firstAgent.Name); err != nil {
+			return m, tea.Println(fmt.Sprintf("[ERROR] Failed to set initial agent: %v", err))
+		}
+		m.currentAgent = firstAgent.Name
+		m.updatePromptPrefix()
+	}
+	return m, nil
+}
+
+// getAgentLabel returns the formatted agent label for display
+func (m Model) getAgentLabel() string {
+	if m.currentAgent != "" {
+		return m.currentAgent
+	}
+	return m.defaultAgent
 }
 
 func (m Model) handleAgentEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
@@ -268,7 +389,8 @@ func (m Model) handleAgentEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case provider.EventTypeConnected:
-		return m, nil
+		// Provider is now initialized, load agents
+		return m, m.loadAgents()
 	}
 
 	return m, nil
@@ -279,13 +401,14 @@ func (m Model) handleMessagePart(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 	if !ok {
 		return m, nil
 	}
+	agentLabel := m.getAgentLabel()
 	if data.Content != "" {
-		return m, tea.Println("[LLM] " + data.Content)
+		return m, tea.Println(fmt.Sprintf("[%s] %s", agentLabel, data.Content))
 	}
 	if data.Tool != "" {
-		return m, tea.Println(fmt.Sprintf("[LLM] [Tool: %s]", data.Tool))
+		return m, tea.Println(fmt.Sprintf("[%s] [Tool: %s]", agentLabel, data.Tool))
 	}
-	return m, tea.Println("[LLM] [New message part]")
+	return m, tea.Println(fmt.Sprintf("[%s] [New message part]", agentLabel))
 }
 
 func (m Model) handleToolCall(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
