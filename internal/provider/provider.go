@@ -49,6 +49,11 @@ type AgentProvider interface {
 	// Events are sent to indicate start and completion of command execution
 	ExecuteCommand(ctx context.Context, commandName string, arguments []string)
 
+	// RespondToPermission responds to a permission request from the agent
+	// response: "once", "always", or "reject"
+	// Returns an error if the response could not be sent
+	RespondToPermission(ctx context.Context, permissionID string, response string) error
+
 	// Close closes the provider and cleans up resources
 	Close() error
 }

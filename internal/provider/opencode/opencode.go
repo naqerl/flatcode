@@ -106,6 +106,13 @@ func (p *Provider) SendMessage(ctx context.Context, text string) error {
 	}
 	p.modelMu.RUnlock()
 
+	// Add agent information if an agent is selected
+	p.agentMu.RLock()
+	if p.agent != nil {
+		bodyData["agent"] = p.agent.Name
+	}
+	p.agentMu.RUnlock()
+
 	bodyJSON, err := json.Marshal(bodyData)
 	if err != nil {
 		return fmt.Errorf("marshaling message: %w", err)
@@ -823,12 +830,39 @@ func (p *Provider) parseEvent(line string) (provider.AgentEvent, error) {
 	case "session.diff":
 		return p.handleSessionDiff(properties)
 	case "permission.asked":
-		if msg, ok := properties["message"].(string); ok {
-			return provider.AgentEvent{
-				Type: provider.EventTypePermissionRequest,
-				Data: provider.PermissionRequestData{Message: msg},
-			}, nil
+		// Extract permission request data from the event
+		var data provider.PermissionRequestData
+
+		if id, ok := properties["id"].(string); ok {
+			data.PermissionID = id
 		}
+		if sessionID, ok := properties["sessionID"].(string); ok {
+			data.SessionID = sessionID
+		}
+		if permission, ok := properties["permission"].(string); ok {
+			data.Permission = permission
+		}
+		if patterns, ok := properties["patterns"].([]any); ok {
+			data.Patterns = make([]string, 0, len(patterns))
+			for _, p := range patterns {
+				if s, ok := p.(string); ok {
+					data.Patterns = append(data.Patterns, s)
+				}
+			}
+		}
+		if tool, ok := properties["tool"].(map[string]any); ok {
+			if msgID, ok := tool["messageID"].(string); ok {
+				data.Tool.MessageID = msgID
+			}
+			if callID, ok := tool["callID"].(string); ok {
+				data.Tool.CallID = callID
+			}
+		}
+
+		return provider.AgentEvent{
+			Type: provider.EventTypePermissionRequest,
+			Data: data,
+		}, nil
 	case "tool.execute":
 		if name, ok := properties["name"].(string); ok {
 			return provider.AgentEvent{
@@ -862,12 +896,71 @@ func (p *Provider) parseEvent(line string) (provider.AgentEvent, error) {
 		}, nil
 	case "server.heartbeat", "file.watcher.updated":
 		return provider.AgentEvent{}, nil
+	case "question.asked":
+		// Handle question asked events (e.g., plan mode entry)
+		slog.Debug("received question.asked event", "properties", properties)
+		return p.handleQuestionAsked(properties)
 	}
 
 	// TODO: Default should be an error instead of silent ignoring
 	return provider.AgentEvent{
 		Type: provider.EventTypeStatus,
 		Data: provider.StatusData{Status: eventType},
+	}, nil
+}
+
+// handleQuestionAsked processes question.asked events
+func (p *Provider) handleQuestionAsked(properties map[string]any) (provider.AgentEvent, error) {
+	data := provider.QuestionAskedData{}
+
+	if id, ok := properties["id"].(string); ok {
+		data.QuestionID = id
+	}
+	if sessionID, ok := properties["sessionID"].(string); ok {
+		data.SessionID = sessionID
+	}
+
+	// Extract questions array
+	if questions, ok := properties["questions"].([]any); ok && len(questions) > 0 {
+		if firstQuestion, ok := questions[0].(map[string]any); ok {
+			if question, ok := firstQuestion["question"].(string); ok {
+				data.Question = question
+			}
+			if header, ok := firstQuestion["header"].(string); ok {
+				data.Header = header
+			}
+			// Extract options
+			if options, ok := firstQuestion["options"].([]any); ok {
+				data.Options = make([]provider.QuestionOption, 0, len(options))
+				for _, opt := range options {
+					if optMap, ok := opt.(map[string]any); ok {
+						option := provider.QuestionOption{}
+						if label, ok := optMap["label"].(string); ok {
+							option.Label = label
+						}
+						if desc, ok := optMap["description"].(string); ok {
+							option.Description = desc
+						}
+						data.Options = append(data.Options, option)
+					}
+				}
+			}
+		}
+	}
+
+	// Extract tool info
+	if tool, ok := properties["tool"].(map[string]any); ok {
+		if msgID, ok := tool["messageID"].(string); ok {
+			data.Tool.MessageID = msgID
+		}
+		if callID, ok := tool["callID"].(string); ok {
+			data.Tool.CallID = callID
+		}
+	}
+
+	return provider.AgentEvent{
+		Type: provider.EventTypeQuestionAsked,
+		Data: data,
 	}, nil
 }
 
@@ -941,6 +1034,99 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 			Data: provider.MessagePartData{},
 		}, nil
 
+	case "patch":
+		// Patch parts are handled via session.diff events, ignore here
+		return provider.AgentEvent{}, nil
+
+	case "tool":
+		// Tool call - extract tool name and return event
+		toolName, _ := part["tool"].(string)
+		partID, _ := part["id"].(string)
+		var agentName string
+		if info, ok := properties["info"].(map[string]any); ok {
+			if agent, ok := info["agent"].(string); ok {
+				agentName = agent
+			}
+		}
+
+		// Extract tool details from state
+		var toolDetails strings.Builder
+		var diffs []provider.DiffData
+		var status string
+		var hasInput bool
+		if state, ok := part["state"].(map[string]any); ok {
+			// Get status
+			if s, ok := state["status"].(string); ok {
+				status = s
+				toolDetails.WriteString(fmt.Sprintf("status: %s", status))
+			}
+			// Get input/command
+			if input, ok := state["input"].(map[string]any); ok && len(input) > 0 {
+				hasInput = true
+				// Debug: log all input keys for edit tool
+				if toolName == "edit" || toolName == "write" {
+					slog.Debug("edit tool input keys", "tool", toolName, "keys", func() []string {
+						keys := make([]string, 0, len(input))
+						for k := range input {
+							keys = append(keys, k)
+						}
+						return keys
+					}())
+					// Try different possible path keys
+					for _, key := range []string{"filePath", "path", "file", "filepath"} {
+						if filePath, ok := input[key].(string); ok && filePath != "" {
+							toolDetails.WriteString(fmt.Sprintf(" | file: %s", filePath))
+							slog.Debug("found file path", "key", key, "path", filePath)
+							break
+						}
+					}
+				}
+				if command, ok := input["command"].(string); ok && command != "" {
+					toolDetails.WriteString(fmt.Sprintf(" | command: %s", command))
+				} else if description, ok := input["description"].(string); ok && description != "" {
+					toolDetails.WriteString(fmt.Sprintf(" | %s", description))
+				}
+				// For edit tool, extract file diff
+				if toolName == "edit" || toolName == "write" {
+					if oldString, ok := input["oldString"].(string); ok && oldString != "" {
+						if newString, ok := input["newString"].(string); ok {
+							// Create a simple diff representation
+							diffs = append(diffs, provider.DiffData{
+								Files: []provider.FileDiff{
+									{
+										File:   "edited file",
+										Before: oldString,
+										After:  newString,
+									},
+								},
+							})
+						}
+					}
+				}
+			}
+			// Get title if available
+			if title, ok := state["title"].(string); ok && title != "" {
+				toolDetails.WriteString(fmt.Sprintf(" | %s", title))
+			}
+		}
+
+		// Skip tools without input data (e.g., pending status with empty input)
+		if !hasInput {
+			return provider.AgentEvent{}, nil
+		}
+
+		return provider.AgentEvent{
+			Type: provider.EventTypeMessagePart,
+			Data: provider.MessagePartData{
+				Tool:        toolName,
+				Agent:       agentName,
+				PartID:      partID,
+				ToolDetails: toolDetails.String(),
+				Diffs:       diffs,
+				MessageID:   messageID,
+			},
+		}, nil
+
 	default:
 		// Handle tool calls or other part types
 		if tool, ok := part["tool"].(string); ok {
@@ -1003,4 +1189,41 @@ func (p *Provider) handleSessionDiff(properties map[string]any) (provider.AgentE
 		Type: provider.EventTypeDiff,
 		Data: provider.DiffData{Files: files},
 	}, nil
+}
+
+// RespondToPermission responds to a permission request from the agent
+// response should be "once", "always", or "reject"
+func (p *Provider) RespondToPermission(ctx context.Context, permissionID string, response string) error {
+	if p.client == nil {
+		return fmt.Errorf("client not ready")
+	}
+
+	session, err := p.getOrCreateSession(ctx)
+	if err != nil {
+		return fmt.Errorf("getting or creating session: %w", err)
+	}
+
+	// Map string response to client type
+	var resp client.PermissionRespondJSONBodyResponse
+	switch response {
+	case "once":
+		resp = client.Once
+	case "always":
+		resp = client.Always
+	case "reject":
+		resp = client.Reject
+	default:
+		return fmt.Errorf("invalid response type: %s", response)
+	}
+
+	body := client.PermissionRespondJSONRequestBody{
+		Response: resp,
+	}
+
+	_, err = p.client.PermissionRespondWithResponse(ctx, session.Id, permissionID, nil, body)
+	if err != nil {
+		return fmt.Errorf("sending permission response: %w", err)
+	}
+
+	return nil
 }
