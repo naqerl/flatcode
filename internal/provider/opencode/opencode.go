@@ -780,6 +780,23 @@ func (p *Provider) parseEvent(line string) (provider.AgentEvent, error) {
 	eventType, _ := event["type"].(string)
 	properties, _ := event["properties"].(map[string]any)
 
+	p.sessionMu.RLock()
+	currentSession := p.session
+	p.sessionMu.RUnlock()
+
+	// If no session is active, don't publish any events
+	if currentSession == nil {
+		return provider.AgentEvent{}, nil
+	}
+
+	// Check if event belongs to current session
+	if eventSessionID, ok := properties["sessionID"].(string); ok {
+		if eventSessionID != currentSession.Id {
+			// Event is from a different session, ignore it
+			return provider.AgentEvent{}, nil
+		}
+	}
+
 	switch eventType {
 	case "message.part.updated":
 		return p.handleMessagePartUpdated(properties)
