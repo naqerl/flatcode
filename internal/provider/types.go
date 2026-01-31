@@ -42,6 +42,7 @@ type AgentEvent struct {
 type MessagePartData struct {
 	Content string
 	Tool    string
+	Agent   string // Agent name from message.info.agent
 }
 
 // ToolCallData contains data for EventTypeToolCall events
@@ -123,6 +124,7 @@ type MessageInfo struct {
 	Content  string
 	ToolName string     // If not empty, this is a tool call message
 	Diffs    []DiffData // Optional: contains diff data for this message
+	Agent    string     // Agent name that produced this message
 }
 
 // AgentInfo contains information about an available agent
