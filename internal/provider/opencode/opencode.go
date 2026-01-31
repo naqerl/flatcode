@@ -27,9 +27,11 @@ type Provider struct {
 	client          *client.ClientWithResponses
 	session         *client.Session
 	sessionMu       sync.RWMutex // Protects session field
+	contextUsed     int64
+	contextUsedMu   sync.RWMutex // Protects contextUsed field
 	agent           *provider.AgentInfo
 	agentMu         sync.RWMutex // Protects agent field
-	model           *provider.ModelInfo
+	model           *modelInfo
 	modelMu         sync.RWMutex // Protects model field
 	events          chan provider.AgentEvent
 	ctx             context.Context
@@ -38,6 +40,15 @@ type Provider struct {
 	serverURL       string
 	messageBuffer   *messageBuffer // Accumulates message chunks
 	messageBufferMu sync.Mutex     // Protects messageBuffer
+}
+
+// modelInfo stores the essential model information we need
+type modelInfo struct {
+	ID           string
+	Name         string
+	ProviderID   string
+	ProviderName string
+	ContextLimit float32
 }
 
 // NewProvider creates a new OpenCode provider
@@ -89,7 +100,7 @@ func (p *Provider) SendMessage(ctx context.Context, text string) error {
 	p.modelMu.RLock()
 	if p.model != nil {
 		bodyData["model"] = map[string]interface{}{
-			"modelID":    p.model.ModelID,
+			"modelID":    p.model.ID,
 			"providerID": p.model.ProviderID,
 		}
 	}
@@ -157,13 +168,73 @@ func (p *Provider) Session() *provider.SessionInfo {
 	if p.session == nil {
 		return nil
 	}
-	return &provider.SessionInfo{
-		ID:        p.session.Id,
-		Title:     p.session.Title,
-		Directory: p.session.Directory,
-		CreatedAt: time.Unix(int64(p.session.Time.Created), 0),
-		UpdatedAt: time.Unix(int64(p.session.Time.Updated), 0),
+
+	// Get context limit from current model
+	var contextLimit int64
+	p.modelMu.RLock()
+	if p.model != nil {
+		contextLimit = int64(p.model.ContextLimit)
 	}
+	p.modelMu.RUnlock()
+
+	// Get context usage
+	p.contextUsedMu.RLock()
+	contextUsed := p.contextUsed
+	p.contextUsedMu.RUnlock()
+
+	return &provider.SessionInfo{
+		ID:           p.session.Id,
+		Title:        p.session.Title,
+		Directory:    p.session.Directory,
+		CreatedAt:    time.Unix(int64(p.session.Time.Created), 0),
+		UpdatedAt:    time.Unix(int64(p.session.Time.Updated), 0),
+		ContextUsed:  contextUsed,
+		ContextLimit: contextLimit,
+	}
+}
+
+// GetSessionContextUsage returns the current context usage for the session
+// by summing up tokens from all step-finish parts in the message history
+func (p *Provider) GetSessionContextUsage(ctx context.Context) (int64, error) {
+	p.sessionMu.RLock()
+	session := p.session
+	p.sessionMu.RUnlock()
+
+	if session == nil {
+		return 0, fmt.Errorf("no active session")
+	}
+
+	if p.client == nil {
+		return 0, fmt.Errorf("client not ready")
+	}
+
+	// Get message history
+	msgResp, err := p.client.SessionMessagesWithResponse(ctx, session.Id, nil)
+	if err != nil {
+		return 0, fmt.Errorf("getting messages: %w", err)
+	}
+
+	if msgResp.JSON200 == nil {
+		return 0, fmt.Errorf("failed to get messages: status %d", msgResp.StatusCode())
+	}
+
+	// Sum up tokens from all step-finish parts
+	var totalTokens int64
+	for _, m := range *msgResp.JSON200 {
+		for _, part := range m.Parts {
+			// Try to unmarshal as StepFinishPart to get token info
+			if finishPart, err := part.AsStepFinishPart(); err == nil {
+				// Sum all token types: input + output + reasoning + cache read + cache write
+				totalTokens += int64(finishPart.Tokens.Input)
+				totalTokens += int64(finishPart.Tokens.Output)
+				totalTokens += int64(finishPart.Tokens.Reasoning)
+				totalTokens += int64(finishPart.Tokens.Cache.Read)
+				totalTokens += int64(finishPart.Tokens.Cache.Write)
+			}
+		}
+	}
+
+	return totalTokens, nil
 }
 
 // ListSessions returns all available sessions in the current working directory
@@ -236,8 +307,9 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 		return nil, fmt.Errorf("failed to get messages: status %d", msgResp.StatusCode())
 	}
 
-	// Convert messages to MessageInfo
+	// Convert messages to MessageInfo and calculate context usage
 	messages := make([]provider.MessageInfo, 0, len(*msgResp.JSON200))
+	var totalTokens int64
 	for _, m := range *msgResp.JSON200 {
 		// Try to get message info as UserMessage first, then AssistantMessage
 		var msgID, role string
@@ -276,17 +348,11 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 					// Build limited tool call representation (no output, no tool name - it's in the header)
 					var toolDetails strings.Builder
 
-					// Try to get tool state details (limited info only)
+					// Try to get tool state details (title only, status is always "completed")
 					stateJSON, _ := json.Marshal(toolPart.State)
 					var stateMap map[string]interface{}
 					if err := json.Unmarshal(stateJSON, &stateMap); err == nil {
-						if status, ok := stateMap["status"].(string); ok {
-							toolDetails.WriteString(status)
-						}
 						if title, ok := stateMap["title"].(string); ok && title != "" {
-							if toolDetails.Len() > 0 {
-								toolDetails.WriteString(" - ")
-							}
 							toolDetails.WriteString(title)
 						}
 					}
@@ -299,8 +365,18 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 						ToolName: toolPart.Tool,
 					})
 				}
-			case "step-start", "step-finish":
-				// Skip step markers entirely
+			case "step-start":
+				// Skip step start markers
+				continue
+			case "step-finish":
+				// Extract token usage from step-finish parts
+				if finishPart, err := part.AsStepFinishPart(); err == nil {
+					totalTokens += int64(finishPart.Tokens.Input)
+					totalTokens += int64(finishPart.Tokens.Output)
+					totalTokens += int64(finishPart.Tokens.Reasoning)
+					totalTokens += int64(finishPart.Tokens.Cache.Read)
+					totalTokens += int64(finishPart.Tokens.Cache.Write)
+				}
 				continue
 			case "reasoning":
 				if reasoningPart, err := part.AsReasoningPart(); err == nil {
@@ -369,6 +445,11 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 			})
 		}
 	}
+
+	// Store the calculated context usage
+	p.contextUsedMu.Lock()
+	p.contextUsed = totalTokens
+	p.contextUsedMu.Unlock()
 
 	return messages, nil
 }
@@ -515,17 +596,38 @@ func (p *Provider) ListModels(ctx context.Context) ([]provider.ModelInfo, error)
 
 // SetModel switches to a model by provider/model slug
 func (p *Provider) SetModel(ctx context.Context, providerID, modelID string) error {
-	// List all models to validate the model exists
-	models, err := p.ListModels(ctx)
-	if err != nil {
-		return fmt.Errorf("listing models: %w", err)
+	if p.client == nil {
+		return fmt.Errorf("client not ready")
 	}
 
-	var selectedModel *provider.ModelInfo
-	for _, m := range models {
-		if m.ProviderID == providerID && m.ModelID == modelID {
-			selectedModel = &m
-			break
+	// Get providers to find the full model data
+	resp, err := p.client.ProviderListWithResponse(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("listing providers: %w", err)
+	}
+
+	if resp.JSON200 == nil {
+		return fmt.Errorf("failed to list providers: status %d", resp.StatusCode())
+	}
+
+	// Find the model in the provider list
+	var selectedModel *modelInfo
+	for _, providerData := range resp.JSON200.All {
+		if providerData.Id == providerID {
+			if model, ok := providerData.Models[modelID]; ok {
+				modelName := model.Id
+				if model.Name != "" {
+					modelName = model.Name
+				}
+				selectedModel = &modelInfo{
+					ID:           modelID,
+					Name:         modelName,
+					ProviderID:   providerID,
+					ProviderName: providerData.Id,
+					ContextLimit: model.Limit.Context,
+				}
+				break
+			}
 		}
 	}
 
@@ -550,7 +652,7 @@ func (p *Provider) CurrentModel() *provider.ModelInfo {
 		return nil
 	}
 	return &provider.ModelInfo{
-		ModelID:      p.model.ModelID,
+		ModelID:      p.model.ID,
 		ProviderID:   p.model.ProviderID,
 		Name:         p.model.Name,
 		ProviderName: p.model.ProviderName,
