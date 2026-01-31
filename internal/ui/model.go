@@ -551,29 +551,65 @@ func (m Model) View() tea.View {
 	return tea.NewView(view.String())
 }
 
-// renderStatusLine renders the status line at the bottom
+// renderStatusLine renders the status line at the bottom, taking full terminal width
 func (m Model) renderStatusLine() string {
-	var parts []string
+	var leftParts []string
+	var rightParts []string
 
-	// Agent info
+	// Left side: agent and model info
 	agentName := m.currentAgent
 	if agentName == "" {
 		agentName = m.defaultAgent
 	}
-	parts = append(parts, fmt.Sprintf("agent:%s", agentName))
+	leftParts = append(leftParts, fmt.Sprintf("agent:%s", agentName))
 
-	// Model info
 	if m.currentModel != nil {
-		parts = append(parts, fmt.Sprintf("model:%s", m.currentModel.ModelID))
+		leftParts = append(leftParts, fmt.Sprintf("model:%s", m.currentModel.ModelID))
 	}
 
 	// Spinner when processing
 	if m.isProcessing {
-		parts = append(parts, m.spinner.View())
+		leftParts = append(leftParts, m.spinner.View())
 	}
 
-	statusText := strings.Join(parts, " | ")
+	// Right side: context usage and session title
+	currentSession := m.provider.Session()
+	if currentSession != nil && currentSession.ContextLimit > 0 {
+		// Calculate context percentage
+		percentage := float64(currentSession.ContextUsed) / float64(currentSession.ContextLimit) * 100
+		rightParts = append(rightParts, fmt.Sprintf("ctx:%.0f%%", percentage))
+	} else {
+		rightParts = append(rightParts, "ctx:--%")
+	}
 
-	// Style with theme
-	return theme.Styles.StatusLine.Render(statusText)
+	// Session title (if there's room)
+	leftText := strings.Join(leftParts, " | ")
+	rightText := strings.Join(rightParts, " | ")
+
+	// Calculate available space for title
+	separator := " | "
+	minWidth := len(leftText) + len(rightText) + len(separator)
+
+	var titlePart string
+	if currentSession != nil && currentSession.Title != "" {
+		title := currentSession.Title
+		// Check if there's room for the title
+		if m.width > minWidth+len(title)+3 { // +3 for " | " separator
+			titlePart = " | " + title
+		}
+	}
+
+	// Build final status line
+	statusText := leftText + titlePart
+
+	// Add padding to push right parts to the edge
+	remainingWidth := m.width - len(statusText) - len(rightText)
+	if remainingWidth > 0 {
+		statusText += strings.Repeat(" ", remainingWidth) + rightText
+	} else {
+		statusText += " " + rightText
+	}
+
+	// Style with theme and ensure full width
+	return theme.Styles.StatusLine.Width(m.width).Render(statusText)
 }
