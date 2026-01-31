@@ -20,6 +20,7 @@ import (
 type messageBuffer struct {
 	messageID string
 	content   strings.Builder
+	agent     string // Agent name from message.updated event
 }
 
 // Provider implements the provider.AgentProvider interface for OpenCode
@@ -856,19 +857,18 @@ func (p *Provider) parseEvent(line string) (provider.AgentEvent, error) {
 	case "message.part.updated":
 		return p.handleMessagePartUpdated(properties)
 	case "message.updated":
-		// Extract agent from info if available
-		var agentName string
+		// Extract agent from info and store it in the message buffer
+		// The actual content will come in step-finish event
 		if info, ok := properties["info"].(map[string]any); ok {
 			if agent, ok := info["agent"].(string); ok {
-				agentName = agent
+				p.messageBufferMu.Lock()
+				if p.messageBuffer != nil {
+					p.messageBuffer.agent = agent
+				}
+				p.messageBufferMu.Unlock()
 			}
 		}
-		return provider.AgentEvent{
-			Type: provider.EventTypeMessageComplete,
-			Data: provider.MessagePartData{
-				Agent: agentName,
-			},
-		}, nil
+		return provider.AgentEvent{}, nil
 	case "message.part.added":
 		return provider.AgentEvent{
 			Type: provider.EventTypeMessagePart,
@@ -977,28 +977,18 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 		p.messageBuffer = nil
 		p.messageBufferMu.Unlock()
 
-		// Extract agent from info if available
-		var agentName string
-		if info, ok := properties["info"].(map[string]any); ok {
-			if agent, ok := info["agent"].(string); ok {
-				agentName = agent
-			}
-		}
-
 		if buffer != nil {
 			return provider.AgentEvent{
 				Type: provider.EventTypeMessageComplete,
 				Data: provider.MessagePartData{
 					Content: buffer.content.String(),
-					Agent:   agentName,
+					Agent:   buffer.agent,
 				},
 			}, nil
 		}
 		return provider.AgentEvent{
 			Type: provider.EventTypeMessageComplete,
-			Data: provider.MessagePartData{
-				Agent: agentName,
-			},
+			Data: provider.MessagePartData{},
 		}, nil
 
 	default:
