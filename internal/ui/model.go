@@ -519,12 +519,9 @@ func (m Model) handleCommandListLoaded(msg commandListLoadedMsg) (tea.Model, tea
 }
 
 func (m Model) executeCommand(commandName string) (tea.Model, tea.Cmd) {
-	// Execute the slash command via opencode API
-	if err := m.provider.ExecuteCommand(m.ctx, commandName, nil); err != nil {
-		return m, tea.Println(fmt.Sprintf("[ERROR] Failed to execute command: %v", err))
-	}
-
-	return m, tea.Println(fmt.Sprintf("Command executed: /%s", commandName))
+	// Execute the slash command - events will be sent by the provider
+	m.provider.ExecuteCommand(m.ctx, commandName, nil)
+	return m, nil
 }
 
 func (m Model) handleModelListLoaded(msg modelListLoadedMsg) (tea.Model, tea.Cmd) {
@@ -597,6 +594,12 @@ func (m Model) handleAgentEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 	case provider.EventTypeConnected:
 		// Provider is now initialized, load agents
 		return m, m.loadAgents()
+
+	case provider.EventTypeCommandStart:
+		return m.handleCommandStart(evt)
+
+	case provider.EventTypeCommandComplete:
+		return m.handleCommandComplete(evt)
 	}
 
 	return m, nil
@@ -648,6 +651,29 @@ func (m Model) handleDiffEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 	}
 
 	return m, tea.Batch(cmds...)
+}
+
+func (m Model) handleCommandStart(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
+	data, ok := evt.Data.(provider.CommandStartData)
+	if !ok {
+		return m, nil
+	}
+
+	header := theme.Styles.ToolHeader.Render("[command]")
+	return m, tea.Println(fmt.Sprintf("%s /%s", header, data.Command))
+}
+
+func (m Model) handleCommandComplete(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
+	data, ok := evt.Data.(provider.CommandCompleteData)
+	if !ok {
+		return m, nil
+	}
+
+	if data.Error != "" {
+		return m, tea.Println(fmt.Sprintf("[ERROR] Command /%s failed: %s", data.Command, data.Error))
+	}
+
+	return m, tea.Println(fmt.Sprintf("[CLI] Command /%s executed successfully", data.Command))
 }
 
 // renderMessage renders a single message with appropriate header and formatting
