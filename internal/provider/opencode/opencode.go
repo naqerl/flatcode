@@ -1374,7 +1374,7 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 
 		// If there's content to flush, send it to the event channel first
 		if flushedContent != "" {
-			slog.Debug("message.part.updated: flushing buffer before tool", "tool", toolName, "contentLength", len(flushedContent))
+			slog.Debug("message.part.updated: flushing buffer before tool", "tool", toolName, "contentLength", len(flushedContent), "order", 1)
 			p.events <- provider.AgentEvent{
 				Type: provider.EventTypeMessagePart,
 				Data: provider.MessagePartData{
@@ -1385,7 +1385,7 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 			}
 		}
 
-		slog.Debug("message.part.updated: tool event", "tool", toolName, "agent", agentName)
+		slog.Debug("message.part.updated: tool event", "tool", toolName, "agent", agentName, "order", 2)
 		return provider.AgentEvent{
 			Type: provider.EventTypeMessagePart,
 			Data: provider.MessagePartData{
