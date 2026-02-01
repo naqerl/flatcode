@@ -255,6 +255,13 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 		return nil, fmt.Errorf("failed to get messages: status %d", msgResp.StatusCode())
 	}
 
+	// Fetch session diff once for all patch parts
+	sessionDiffResp, _ := p.client.SessionDiffWithResponse(ctx, sessionID, nil)
+	var sessionFileDiffs []client.FileDiff
+	if sessionDiffResp != nil && sessionDiffResp.JSON200 != nil {
+		sessionFileDiffs = *sessionDiffResp.JSON200
+	}
+
 	// Convert messages to MessageInfo
 	messages := make([]provider.MessageInfo, 0, len(*msgResp.JSON200))
 
@@ -307,6 +314,7 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 
 		// Process all parts and build content representation
 		var textContent strings.Builder
+		var messageDiffs []provider.DiffData
 		for _, part := range m.Parts {
 			// Unmarshal to check the type field first
 			var partType struct {
@@ -324,9 +332,52 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 					textContent.WriteString(textPart.Text)
 				}
 			case "tool":
-				// Skip tool parts when loading history - they're already shown during streaming
-				// and we don't want to duplicate them when restoring a session
-				continue
+				if toolPart, err := part.AsToolPart(); err == nil {
+					// Build tool call representation with title and command/description
+					var title, command string
+
+					// Try to get tool state details
+					stateJSON, _ := json.Marshal(toolPart.State)
+					var stateMap map[string]interface{}
+					if err := json.Unmarshal(stateJSON, &stateMap); err == nil {
+						// Get title
+						if t, ok := stateMap["title"].(string); ok && t != "" {
+							title = t
+						}
+						// Get input data
+						if input, ok := stateMap["input"].(map[string]interface{}); ok {
+							// Get command
+							if cmd, ok := input["command"].(string); ok && cmd != "" {
+								command = cmd
+							}
+							// Get description if no command
+							if command == "" {
+								if desc, ok := input["description"].(string); ok && desc != "" {
+									command = desc
+								}
+							}
+						}
+					}
+
+					// Format content as: title | command (for compatibility with formatToolDisplay)
+					var content string
+					if title != "" && command != "" {
+						content = fmt.Sprintf("%s | command: %s", title, command)
+					} else if title != "" {
+						content = title
+					} else if command != "" {
+						content = fmt.Sprintf("command: %s", command)
+					}
+
+					// Add tool call as separate message so it gets its own formatting
+					messages = append(messages, provider.MessageInfo{
+						ID:       toolPart.Id,
+						Role:     role,
+						Content:  content,
+						ToolName: toolPart.Tool,
+						Agent:    agentName,
+					})
+				}
 			case "step-start":
 				// Skip step start markers
 				continue
@@ -366,9 +417,26 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 					textContent.WriteString(fmt.Sprintf("[Retry attempt %.0f]", retryPart.Attempt))
 				}
 			case "patch":
-				// Skip patch parts when loading history - they're already shown during streaming
-				// and we don't want to duplicate them when restoring a session
-				continue
+				if _, err := part.AsPatchPart(); err == nil {
+					// Use pre-fetched session diff data - don't add text content
+					// The diffs will be rendered separately by the UI
+					if len(sessionFileDiffs) > 0 {
+						diffData := provider.DiffData{
+							Files: make([]provider.FileDiff, 0, len(sessionFileDiffs)),
+						}
+						for _, fd := range sessionFileDiffs {
+							diffData.Files = append(diffData.Files, provider.FileDiff{
+								File:      fd.File,
+								Before:    fd.Before,
+								After:     fd.After,
+								Additions: int(fd.Additions),
+								Deletions: int(fd.Deletions),
+							})
+						}
+						messageDiffs = append(messageDiffs, diffData)
+					}
+					// Skip adding patch text - diffs will be rendered separately
+				}
 			case "snapshot":
 				if _, err := part.AsSnapshotPart(); err == nil {
 					if textContent.Len() > 0 {
@@ -394,6 +462,7 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 				ID:      msgID,
 				Role:    role,
 				Content: textContent.String(),
+				Diffs:   messageDiffs,
 				Agent:   agentName,
 			})
 		}
