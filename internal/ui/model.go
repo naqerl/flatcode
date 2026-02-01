@@ -940,10 +940,9 @@ func (m Model) PrintToolMessage(author string, toolName string, display string) 
 	headerStyle := lipgloss.NewStyle().Foreground(headerColor).Bold(true)
 	header := headerStyle.Render(fmt.Sprintf("[%s]", author))
 
-	// Tool display with darker foreground (using status bar foreground color)
+	// Tool display with gray foreground (not bold)
 	toolStyle := lipgloss.NewStyle().
-		Foreground(theme.Colors.StatusForeground).
-		Bold(true)
+		Foreground(theme.Colors.StatusForeground)
 	styledDisplay := toolStyle.Render(display)
 
 	return tea.Println(fmt.Sprintf("%s %s", header, styledDisplay))
