@@ -1163,7 +1163,7 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 		return provider.AgentEvent{}, nil
 
 	case "text":
-		// Accumulate text delta
+		// Accumulate text delta and emit as event for incremental display
 		p.messageBufferMu.Lock()
 		defer p.messageBufferMu.Unlock()
 
@@ -1177,10 +1177,22 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 		}
 
 		// Delta is optional - some text parts just signal existence without content
-		if delta, ok := properties["delta"].(string); ok {
+		var delta string
+		if d, ok := properties["delta"].(string); ok {
+			delta = d
 			p.messageBuffer.content.WriteString(delta)
 		}
-		return provider.AgentEvent{}, nil
+
+		// Emit delta as event to maintain order with tool calls
+		return provider.AgentEvent{
+			Type: provider.EventTypeMessagePart,
+			Data: provider.MessagePartData{
+				Content:   delta,
+				Agent:     p.messageBuffer.agent,
+				MessageID: messageID,
+				IsDelta:   true,
+			},
+		}, nil
 
 	case "step-finish":
 		// Message is complete, return accumulated content
@@ -1194,8 +1206,10 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 			return provider.AgentEvent{
 				Type: provider.EventTypeMessageComplete,
 				Data: provider.MessagePartData{
-					Content: buffer.content.String(),
-					Agent:   buffer.agent,
+					Content:   buffer.content.String(),
+					Agent:     buffer.agent,
+					MessageID: messageID,
+					IsDelta:   false,
 				},
 			}, nil
 		}

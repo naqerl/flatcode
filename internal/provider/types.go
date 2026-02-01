@@ -51,6 +51,7 @@ type MessagePartData struct {
 	ToolDetails string     // Additional tool call details (provider-specific)
 	Diffs       []DiffData // File diffs (provider-specific)
 	MessageID   string     // Message ID this part belongs to (provider-specific)
+	IsDelta     bool       // True if Content is a delta (incremental update) rather than complete content
 }
 
 // ToolCallData contains data for EventTypeToolCall events

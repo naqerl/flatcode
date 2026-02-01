@@ -90,6 +90,7 @@ type Model struct {
 	diffRenderer     diff.Renderer       // Diff renderer for patches and diffs
 	permission       *PermissionState    // Current permission request state
 	question         *QuestionState      // Current question being asked
+	partialMessages  map[string]string   // Accumulated message content by messageID (for streaming)
 }
 
 // NewModel creates a new TUI model
@@ -134,6 +135,7 @@ func NewModel(p provider.AgentProvider, diffRendererType string) Model {
 		isProcessing:     false,
 		markdownRenderer: renderer,
 		diffRenderer:     diffRenderer,
+		partialMessages:  make(map[string]string),
 	}
 	return m
 }
@@ -700,7 +702,34 @@ func (m Model) handleAgentEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 	switch evt.Type {
 	case provider.EventTypeMessagePart:
 		data, ok := evt.Data.(provider.MessagePartData)
-		if ok && data.Tool != "" {
+		if !ok {
+			return m, nil
+		}
+
+		// Handle text deltas for incremental message display
+		if data.IsDelta && data.Content != "" {
+			// Accumulate the delta content
+			if m.partialMessages == nil {
+				m.partialMessages = make(map[string]string)
+			}
+			m.partialMessages[data.MessageID] += data.Content
+
+			// Get author
+			author := data.Agent
+			if author == "" {
+				author = m.getAgentLabel()
+			}
+
+			// Render and print the accumulated content
+			renderedContent := m.renderMarkdown(m.partialMessages[data.MessageID])
+			return m, tea.Batch(
+				m.PrintMessage(author, renderedContent),
+				m.spinner.Tick,
+			)
+		}
+
+		// Handle tool calls
+		if data.Tool != "" {
 			// Check if this tool belongs to a dismissed question
 			if m.question != nil && m.question.Dismissed && m.question.MessageID == data.MessageID {
 				slog.Debug("suppressing tool from dismissed question", "tool", data.Tool, "message_id", data.MessageID)
@@ -827,6 +856,11 @@ func (m Model) handleMessageComplete(evt provider.AgentEvent) (tea.Model, tea.Cm
 	data, ok := evt.Data.(provider.MessagePartData)
 	if !ok {
 		return m, nil
+	}
+
+	// Clean up partial message buffer for this message
+	if data.MessageID != "" {
+		delete(m.partialMessages, data.MessageID)
 	}
 
 	if data.Content != "" {
