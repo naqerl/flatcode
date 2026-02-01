@@ -302,23 +302,47 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 				}
 			case "tool":
 				if toolPart, err := part.AsToolPart(); err == nil {
-					// Build limited tool call representation (no output, no tool name - it's in the header)
-					var toolDetails strings.Builder
+					// Build tool call representation with title and command/description
+					var title, command string
 
-					// Try to get tool state details (title only, status is always "completed")
+					// Try to get tool state details
 					stateJSON, _ := json.Marshal(toolPart.State)
 					var stateMap map[string]interface{}
 					if err := json.Unmarshal(stateJSON, &stateMap); err == nil {
-						if title, ok := stateMap["title"].(string); ok && title != "" {
-							toolDetails.WriteString(title)
+						// Get title
+						if t, ok := stateMap["title"].(string); ok && t != "" {
+							title = t
 						}
+						// Get input data
+						if input, ok := stateMap["input"].(map[string]interface{}); ok {
+							// Get command
+							if cmd, ok := input["command"].(string); ok && cmd != "" {
+								command = cmd
+							}
+							// Get description if no command
+							if command == "" {
+								if desc, ok := input["description"].(string); ok && desc != "" {
+									command = desc
+								}
+							}
+						}
+					}
+
+					// Format content as: title | command (for compatibility with formatToolDisplay)
+					var content string
+					if title != "" && command != "" {
+						content = fmt.Sprintf("%s | command: %s", title, command)
+					} else if title != "" {
+						content = title
+					} else if command != "" {
+						content = fmt.Sprintf("command: %s", command)
 					}
 
 					// Add tool call as separate message so it gets its own formatting
 					messages = append(messages, provider.MessageInfo{
 						ID:       toolPart.Id,
 						Role:     role,
-						Content:  toolDetails.String(),
+						Content:  content,
 						ToolName: toolPart.Tool,
 						Agent:    agentName,
 					})
@@ -1261,7 +1285,20 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 			}
 		}
 
-		// Skip tools without input data (e.g., pending status with empty input)
+		// Filter tools by status: only print completed, ignore running/pending, fail on others
+		switch status {
+		case "completed":
+			// Proceed with printing
+		case "running", "pending":
+			// Ignore these statuses
+			slog.Debug("message.part.updated: skipping tool with non-completed status", "tool", toolName, "status", status)
+			return provider.AgentEvent{}, nil
+		default:
+			// Fail on any other status
+			return provider.AgentEvent{}, fmt.Errorf("message.part.updated: unexpected tool status: %s", status)
+		}
+
+		// Skip tools without input data
 		if !hasInput {
 			slog.Debug("message.part.updated: skipping tool without input", "tool", toolName)
 			return provider.AgentEvent{}, nil

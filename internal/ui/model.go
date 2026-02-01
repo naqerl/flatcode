@@ -976,10 +976,10 @@ func (m Model) renderMessage(role string, content string, toolName string, agent
 		}
 
 		if toolName != "" {
-			// Tool name goes in content, not author
-			toolContent := fmt.Sprintf("tool:%s %s", toolName, content)
-			cmd := m.PrintMessage(author, toolContent)
-			return fmt.Sprintf("[%s] %s", author, toolContent), cmd
+			// Format tool display with title and command
+			toolDisplay := m.formatToolDisplay(toolName, content)
+			cmd := m.PrintToolMessage(author, toolName, toolDisplay)
+			return fmt.Sprintf("[%s] %s", author, toolDisplay), cmd
 		}
 
 		renderedContent := m.renderMarkdown(content)
