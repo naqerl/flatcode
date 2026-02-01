@@ -35,6 +35,9 @@ func (r *nativeRenderer) RenderDiff(before, after, filename string) (string, err
 	// TerminalColors adds ANSI color codes (red for deletions, green for insertions)
 	result := textdiff.Unified(before, after, textdiff.TerminalColors())
 
+	// Filter out "No newline at end of file" messages
+	result = filterNoNewlineMessages(result)
+
 	return result, nil
 }
 

@@ -72,6 +72,9 @@ func (d *deltaRenderer) RenderDiff(before, after, filename string) (string, erro
 		return d.fallbackDiff(before, after, filename), nil
 	}
 
+	// Filter out "No newline at end of file" messages
+	output = filterNoNewlineMessages(output)
+
 	return output, nil
 }
 
@@ -101,7 +104,23 @@ func (d *deltaRenderer) RenderPatch(patch string) (string, error) {
 		return patch, nil
 	}
 
+	// Filter out "No newline at end of file" messages
+	output = filterNoNewlineMessages(output)
+
 	return output, nil
+}
+
+// filterNoNewlineMessages removes "No newline at end of file" messages from diff output
+func filterNoNewlineMessages(diff string) string {
+	// Split into lines and filter out the "No newline" messages
+	lines := strings.Split(diff, "\n")
+	var filtered []string
+	for _, line := range lines {
+		if !strings.Contains(line, "No newline at end of file") {
+			filtered = append(filtered, line)
+		}
+	}
+	return strings.Join(filtered, "\n")
 }
 
 // fallbackDiff creates a simple diff representation when delta fails

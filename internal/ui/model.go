@@ -938,7 +938,7 @@ func (m Model) PrintMessage(author string, content string) tea.Cmd {
 	return tea.Println(fmt.Sprintf("%s %s", header, content))
 }
 
-// PrintToolMessage prints a tool call message with darker background styling
+// PrintToolMessage prints a tool call message with darker foreground styling
 // Format: [<author>] ToolName "title" command
 func (m Model) PrintToolMessage(author string, toolName string, display string) tea.Cmd {
 	// Header styling
@@ -946,11 +946,10 @@ func (m Model) PrintToolMessage(author string, toolName string, display string) 
 	headerStyle := lipgloss.NewStyle().Foreground(headerColor).Bold(true)
 	header := headerStyle.Render(fmt.Sprintf("[%s]", author))
 
-	// Tool display with darker background
+	// Tool display with darker foreground (using status bar foreground color)
 	toolStyle := lipgloss.NewStyle().
-		Background(lipgloss.Color("#2D2D2D")).
-		Foreground(lipgloss.Color("#FFFFFF")).
-		Padding(0, 1)
+		Foreground(theme.Colors.StatusForeground).
+		Bold(true)
 	styledDisplay := toolStyle.Render(display)
 
 	return tea.Println(fmt.Sprintf("%s %s", header, styledDisplay))
