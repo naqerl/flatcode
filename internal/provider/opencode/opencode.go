@@ -691,24 +691,8 @@ func (p *Provider) ListCommands(ctx context.Context) ([]provider.CommandInfo, er
 		return nil, fmt.Errorf("failed to list commands: status %d", resp.StatusCode())
 	}
 
-	// Get current agent to filter commands
-	p.agentMu.RLock()
-	currentAgent := ""
-	if p.agent != nil {
-		currentAgent = p.agent.Name
-	}
-	p.agentMu.RUnlock()
-
 	commands := make([]provider.CommandInfo, 0, len(*resp.JSON200))
 	for _, cmd := range *resp.JSON200 {
-		// Filter commands by current agent
-		// If command has an agent specified, only show it if it matches current agent
-		// If command has no agent specified, show it for all agents (global commands)
-		if cmd.Agent != nil && *cmd.Agent != "" && *cmd.Agent != currentAgent {
-			slog.Debug("ListCommands: skipping command for different agent", "command", cmd.Name, "commandAgent", *cmd.Agent, "currentAgent", currentAgent)
-			continue
-		}
-
 		cmdInfo := provider.CommandInfo{
 			Name: cmd.Name,
 		}
