@@ -706,16 +706,15 @@ func (m Model) handleAgentEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 				slog.Debug("suppressing tool from dismissed question", "tool", data.Tool, "message_id", data.MessageID)
 				return m, nil
 			}
-			// Build tool display content
-			var toolContent strings.Builder
-			toolContent.WriteString(data.Tool)
-			if data.ToolDetails != "" {
-				toolContent.WriteString(" | ")
-				toolContent.WriteString(data.ToolDetails)
-			}
-			// Render tool call immediately
+			// Format tool display: ToolName "title" command
+			toolDisplay := m.formatToolDisplay(data.Tool, data.ToolDetails)
+			// Render tool call immediately with darker background
 			var cmds []tea.Cmd
-			_, cmd := m.renderMessage("assistant", "", toolContent.String(), data.Agent)
+			author := data.Agent
+			if author == "" {
+				author = m.getAgentLabel()
+			}
+			cmd := m.PrintToolMessage(author, data.Tool, toolDisplay)
 			cmds = append(cmds, cmd)
 
 			// Render diffs for edit tools
@@ -903,6 +902,60 @@ func (m Model) PrintMessage(author string, content string) tea.Cmd {
 	headerStyle := lipgloss.NewStyle().Foreground(headerColor).Bold(true)
 	header := headerStyle.Render(fmt.Sprintf("[%s]", author))
 	return tea.Println(fmt.Sprintf("%s %s", header, content))
+}
+
+// PrintToolMessage prints a tool call message with darker background styling
+// Format: [<author>] ToolName "title" command
+func (m Model) PrintToolMessage(author string, toolName string, display string) tea.Cmd {
+	// Header styling
+	headerColor := theme.ToColor(author)
+	headerStyle := lipgloss.NewStyle().Foreground(headerColor).Bold(true)
+	header := headerStyle.Render(fmt.Sprintf("[%s]", author))
+
+	// Tool display with darker background
+	toolStyle := lipgloss.NewStyle().
+		Background(lipgloss.Color("#2D2D2D")).
+		Foreground(lipgloss.Color("#FFFFFF")).
+		Padding(0, 1)
+	styledDisplay := toolStyle.Render(display)
+
+	return tea.Println(fmt.Sprintf("%s %s", header, styledDisplay))
+}
+
+// formatToolDisplay parses ToolDetails and formats it as: ToolName "title" command
+// Example: "bash" "Stage config changes" "git add internal/config/config.go"
+func (m Model) formatToolDisplay(toolName string, toolDetails string) string {
+	if toolDetails == "" {
+		return toolName
+	}
+
+	// Parse the toolDetails string which is in format: "status: completed | command: ..." or "status: completed | description: ..."
+	var title, command string
+
+	// Split by " | " to get parts
+	parts := strings.Split(toolDetails, " | ")
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if strings.HasPrefix(part, "command: ") {
+			command = strings.TrimPrefix(part, "command: ")
+		} else if strings.HasPrefix(part, "description: ") {
+			title = strings.TrimPrefix(part, "description: ")
+		} else if !strings.HasPrefix(part, "status: ") {
+			// Any other part that isn't status could be the title
+			title = part
+		}
+	}
+
+	// Format: ToolName "title" command
+	if title != "" && command != "" {
+		return fmt.Sprintf("%s \"%s\" %s", strings.Title(toolName), title, command)
+	} else if title != "" {
+		return fmt.Sprintf("%s \"%s\"", strings.Title(toolName), title)
+	} else if command != "" {
+		return fmt.Sprintf("%s %s", strings.Title(toolName), command)
+	}
+
+	return toolName
 }
 
 // renderMessage renders a single message with appropriate header and formatting
