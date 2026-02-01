@@ -904,7 +904,9 @@ func (p *Provider) parseEvent(line string) (provider.AgentEvent, error) {
 	case "message.part.added":
 		return p.handleMessagePartAdded(properties)
 	case "session.diff":
-		return p.handleSessionDiff(properties)
+		// Skip session.diff events during idle to avoid duplicate patches
+		// Patches are already shown during message streaming
+		return provider.AgentEvent{}, nil
 	case "permission.asked":
 		return p.handlePermissionAsked(properties)
 	case "tool.execute":
