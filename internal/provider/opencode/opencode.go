@@ -264,6 +264,23 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 
 	// Convert messages to MessageInfo
 	messages := make([]provider.MessageInfo, 0, len(*msgResp.JSON200))
+
+	// Extract model info from the first assistant message
+	for _, m := range *msgResp.JSON200 {
+		if assistantMsg, err := m.Info.AsAssistantMessage(); err == nil {
+			if assistantMsg.ModelID != "" && assistantMsg.ProviderID != "" {
+				p.modelMu.Lock()
+				p.model = &modelInfo{
+					ID:         assistantMsg.ModelID,
+					ProviderID: assistantMsg.ProviderID,
+				}
+				p.modelMu.Unlock()
+				slog.Debug("SetSession: extracted model from message history", "modelID", assistantMsg.ModelID, "providerID", assistantMsg.ProviderID)
+				break // Only need the first one
+			}
+		}
+	}
+
 	for _, m := range *msgResp.JSON200 {
 		// Try to get message info as UserMessage first, then AssistantMessage
 		var msgID, role, agentName string
@@ -927,6 +944,20 @@ func (p *Provider) handleMessageUpdated(properties map[string]any) (provider.Age
 		p.messageBuffer.agent = agent
 	}
 	p.messageBufferMu.Unlock()
+
+	// Extract model info from assistant messages
+	if modelID, ok := info["modelID"].(string); ok && modelID != "" {
+		if providerID, ok := info["providerID"].(string); ok && providerID != "" {
+			p.modelMu.Lock()
+			p.model = &modelInfo{
+				ID:         modelID,
+				ProviderID: providerID,
+				// Name will be populated later when we fetch the model list
+			}
+			p.modelMu.Unlock()
+			slog.Debug("message.updated: stored model", "modelID", modelID, "providerID", providerID)
+		}
+	}
 
 	slog.Debug("message.updated: stored agent", "agent", agent)
 	return provider.AgentEvent{}, nil
