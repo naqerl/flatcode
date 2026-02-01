@@ -265,8 +265,9 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 	// Convert messages to MessageInfo
 	messages := make([]provider.MessageInfo, 0, len(*msgResp.JSON200))
 
-	// Extract model info from the first assistant message
-	for _, m := range *msgResp.JSON200 {
+	// Extract model info from the most recent assistant message (latest is most actual)
+	for i := len(*msgResp.JSON200) - 1; i >= 0; i-- {
+		m := (*msgResp.JSON200)[i]
 		if assistantMsg, err := m.Info.AsAssistantMessage(); err == nil {
 			if assistantMsg.ModelID != "" && assistantMsg.ProviderID != "" {
 				p.modelMu.Lock()
@@ -275,8 +276,8 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 					ProviderID: assistantMsg.ProviderID,
 				}
 				p.modelMu.Unlock()
-				slog.Debug("SetSession: extracted model from message history", "modelID", assistantMsg.ModelID, "providerID", assistantMsg.ProviderID)
-				break // Only need the first one
+				slog.Debug("SetSession: extracted model from latest assistant message", "modelID", assistantMsg.ModelID, "providerID", assistantMsg.ProviderID)
+				break // Use the most recent one
 			}
 		}
 	}
