@@ -1315,17 +1315,17 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 		}
 		p.messageBufferMu.Unlock()
 
-		// If there's content to flush, emit it first
+		// If there's content to flush, send it to the event channel first
 		if flushedContent != "" {
 			slog.Debug("message.part.updated: flushing buffer before tool", "tool", toolName, "contentLength", len(flushedContent))
-			return provider.AgentEvent{
+			p.events <- provider.AgentEvent{
 				Type: provider.EventTypeMessagePart,
 				Data: provider.MessagePartData{
 					Content:   flushedContent,
 					Agent:     agentName,
 					MessageID: messageID,
 				},
-			}, nil
+			}
 		}
 
 		slog.Debug("message.part.updated: tool event", "tool", toolName, "agent", agentName)
