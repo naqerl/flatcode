@@ -76,12 +76,43 @@ The TUI layer is designed to be completely independent of the backend provider.
 - Event types: messages, tool calls, permissions, questions, diffs
 - Non-blocking UI updates
 
+## Building and Running
+
+**Use the Makefile for all build and run operations:**
+
+```bash
+# Build the binary
+make build
+
+# Build and run
+make run
+
+# Run with live reload (requires air)
+make dev
+
+# Run tests
+make test
+
+# Format and lint
+make lint
+
+# Show all available targets
+make help
+```
+
 ## Configuration
+
+Copy `.env.example` to `.env` and adjust values:
+
+```bash
+cp .env.example .env
+```
 
 Environment variables:
 - `FLATCODE_PROVIDER`: Backend provider (default: `opencode`)
 - `FLATCODE_DIFF_RENDERER`: Diff tool (`delta` or `native`)
 - `FLATCODE_SERVER_URL`: OpenCode server URL
+- `FLATCODE_LOG_LEVEL`: Logging level (`debug`, `info`, `warn`, `error`)
 
 ## Usage
 
