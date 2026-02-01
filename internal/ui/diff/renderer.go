@@ -34,7 +34,7 @@ func New(rendererType string) (Renderer, error) {
 
 	switch rendererType {
 	case "delta":
-		return newDeltaRenderer(), nil
+		return newDeltaRenderer()
 	case "native":
 		return newNativeRenderer(), nil
 	default:
