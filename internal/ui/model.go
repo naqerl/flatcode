@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"unicode"
 
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textinput"
@@ -1160,6 +1161,57 @@ func (m Model) renderMarkdown(content string) string {
 		slog.Error("failed to render markdown", "error", err)
 		return content
 	}
-	// Trim leading and trailing whitespace, preserve internal formatting
-	return strings.TrimSpace(rendered)
+	// Trim leading ANSI codes and whitespace, preserve internal formatting
+	trimmed := trimLeadingANSIAndSpace(rendered)
+	slog.Debug("renderMarkdown", "before_trim", len(rendered), "after_trim", len(trimmed), "content_preview", content[:min(30, len(content))])
+	return trimmed
+}
+
+// trimLeadingANSIAndSpace removes leading ANSI escape codes and whitespace
+func trimLeadingANSIAndSpace(s string) string {
+	// Keep trimming until no more changes
+	for {
+		original := s
+		// Trim leading ANSI escape sequences
+		s = trimLeadingANSI(s)
+		// Trim leading whitespace
+		s = strings.TrimLeftFunc(s, unicode.IsSpace)
+		// If no changes were made, we're done
+		if s == original {
+			break
+		}
+	}
+	// Also trim trailing whitespace
+	return strings.TrimRightFunc(s, unicode.IsSpace)
+}
+
+// trimLeadingANSI removes leading ANSI escape sequences
+func trimLeadingANSI(s string) string {
+	for len(s) > 0 {
+		if !strings.HasPrefix(s, "\x1b[") {
+			break
+		}
+		// Find the end of this ANSI sequence (ends with a letter)
+		idx := 2
+		for idx < len(s) && !isANSILetter(s[idx]) {
+			idx++
+		}
+		if idx < len(s) {
+			idx++ // Include the letter
+		}
+		s = s[idx:]
+	}
+	return s
+}
+
+// isANSILetter checks if a byte is an ANSI sequence terminator letter
+func isANSILetter(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
