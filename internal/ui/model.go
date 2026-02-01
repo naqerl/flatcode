@@ -706,22 +706,16 @@ func (m Model) handleAgentEvent(evt provider.AgentEvent) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		// Handle text deltas for incremental message display
-		if data.IsDelta && data.Content != "" {
-			// Accumulate the delta content
-			if m.partialMessages == nil {
-				m.partialMessages = make(map[string]string)
-			}
-			m.partialMessages[data.MessageID] += data.Content
-
+		// Handle flushed message content (content before a tool call)
+		if data.Content != "" && data.Tool == "" {
 			// Get author
 			author := data.Agent
 			if author == "" {
 				author = m.getAgentLabel()
 			}
 
-			// Render and print the accumulated content
-			renderedContent := m.renderMarkdown(m.partialMessages[data.MessageID])
+			// Render and print the content
+			renderedContent := m.renderMarkdown(data.Content)
 			return m, tea.Batch(
 				m.PrintMessage(author, renderedContent),
 				m.spinner.Tick,

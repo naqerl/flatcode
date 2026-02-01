@@ -1163,7 +1163,7 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 		return provider.AgentEvent{}, nil
 
 	case "text":
-		// Accumulate text delta and emit as event for incremental display
+		// Accumulate text delta
 		p.messageBufferMu.Lock()
 		defer p.messageBufferMu.Unlock()
 
@@ -1177,22 +1177,10 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 		}
 
 		// Delta is optional - some text parts just signal existence without content
-		var delta string
-		if d, ok := properties["delta"].(string); ok {
-			delta = d
+		if delta, ok := properties["delta"].(string); ok {
 			p.messageBuffer.content.WriteString(delta)
 		}
-
-		// Emit delta as event to maintain order with tool calls
-		return provider.AgentEvent{
-			Type: provider.EventTypeMessagePart,
-			Data: provider.MessagePartData{
-				Content:   delta,
-				Agent:     p.messageBuffer.agent,
-				MessageID: messageID,
-				IsDelta:   true,
-			},
-		}, nil
+		return provider.AgentEvent{}, nil
 
 	case "step-finish":
 		// Message is complete, return accumulated content
@@ -1316,6 +1304,28 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 		if !hasInput {
 			slog.Debug("message.part.updated: skipping tool without input", "tool", toolName)
 			return provider.AgentEvent{}, nil
+		}
+
+		// Flush any accumulated message content before the tool call
+		p.messageBufferMu.Lock()
+		var flushedContent string
+		if p.messageBuffer != nil && p.messageBuffer.content.Len() > 0 {
+			flushedContent = p.messageBuffer.content.String()
+			p.messageBuffer.content.Reset() // Clear the buffer but keep it for post-tool content
+		}
+		p.messageBufferMu.Unlock()
+
+		// If there's content to flush, emit it first
+		if flushedContent != "" {
+			slog.Debug("message.part.updated: flushing buffer before tool", "tool", toolName, "contentLength", len(flushedContent))
+			return provider.AgentEvent{
+				Type: provider.EventTypeMessagePart,
+				Data: provider.MessagePartData{
+					Content:   flushedContent,
+					Agent:     agentName,
+					MessageID: messageID,
+				},
+			}, nil
 		}
 
 		slog.Debug("message.part.updated: tool event", "tool", toolName, "agent", agentName)
