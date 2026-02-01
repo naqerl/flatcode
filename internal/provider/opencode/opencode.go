@@ -265,10 +265,23 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 	// Convert messages to MessageInfo
 	messages := make([]provider.MessageInfo, 0, len(*msgResp.JSON200))
 
-	// Extract model info from the most recent assistant message (latest is most actual)
+	// Get current primary agent name
+	p.agentMu.RLock()
+	primaryAgent := ""
+	if p.agent != nil {
+		primaryAgent = p.agent.Name
+	}
+	p.agentMu.RUnlock()
+
+	// Extract model info from the most recent assistant message from the primary agent
 	for i := len(*msgResp.JSON200) - 1; i >= 0; i-- {
 		m := (*msgResp.JSON200)[i]
 		if assistantMsg, err := m.Info.AsAssistantMessage(); err == nil {
+			// Only use messages from the primary agent, not subagents
+			if primaryAgent != "" && assistantMsg.Agent != primaryAgent {
+				slog.Debug("SetSession: skipping message from subagent", "agent", assistantMsg.Agent, "primary", primaryAgent)
+				continue
+			}
 			if assistantMsg.ModelID != "" && assistantMsg.ProviderID != "" {
 				p.modelMu.Lock()
 				p.model = &modelInfo{
@@ -276,7 +289,7 @@ func (p *Provider) SetSession(ctx context.Context, sessionID string) ([]provider
 					ProviderID: assistantMsg.ProviderID,
 				}
 				p.modelMu.Unlock()
-				slog.Debug("SetSession: extracted model from latest assistant message", "modelID", assistantMsg.ModelID, "providerID", assistantMsg.ProviderID)
+				slog.Debug("SetSession: extracted model from primary agent message", "modelID", assistantMsg.ModelID, "providerID", assistantMsg.ProviderID, "agent", assistantMsg.Agent)
 				break // Use the most recent one
 			}
 		}
@@ -946,17 +959,29 @@ func (p *Provider) handleMessageUpdated(properties map[string]any) (provider.Age
 	}
 	p.messageBufferMu.Unlock()
 
-	// Extract model info from assistant messages
+	// Extract model info from assistant messages (only from primary agent)
 	if modelID, ok := info["modelID"].(string); ok && modelID != "" {
 		if providerID, ok := info["providerID"].(string); ok && providerID != "" {
-			p.modelMu.Lock()
-			p.model = &modelInfo{
-				ID:         modelID,
-				ProviderID: providerID,
-				// Name will be populated later when we fetch the model list
+			// Check if this is from the primary agent
+			p.agentMu.RLock()
+			primaryAgent := ""
+			if p.agent != nil {
+				primaryAgent = p.agent.Name
 			}
-			p.modelMu.Unlock()
-			slog.Debug("message.updated: stored model", "modelID", modelID, "providerID", providerID)
+			p.agentMu.RUnlock()
+
+			if primaryAgent != "" && agent != primaryAgent {
+				slog.Debug("message.updated: skipping model from subagent", "agent", agent, "primary", primaryAgent)
+			} else {
+				p.modelMu.Lock()
+				p.model = &modelInfo{
+					ID:         modelID,
+					ProviderID: providerID,
+					// Name will be populated later when we fetch the model list
+				}
+				p.modelMu.Unlock()
+				slog.Debug("message.updated: stored model from primary agent", "modelID", modelID, "providerID", providerID, "agent", agent)
+			}
 		}
 	}
 
