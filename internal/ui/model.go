@@ -340,6 +340,11 @@ func (m Model) setSession(sessionID string, newSessionTitle string) (tea.Model, 
 		return m, tea.Println(fmt.Sprintf("[ERROR] Failed to set session: %v", err))
 	}
 
+	// Sync model from provider after session switch
+	if providerModel := m.provider.CurrentModel(); providerModel != nil {
+		m.currentModel = providerModel
+	}
+
 	// Print session switch message
 	var cmds []tea.Cmd
 	if fromTitle != "" {
