@@ -1,14 +1,14 @@
 # FlatCode
 
-A lightweight, UNIX-philosophy-compliant TUI interface for LLM agents. FlatCode puts the agent first—not the backend.
+A visually minimalistic TUI interface for LLM agents. FlatCode puts the agent first—not the backend.
 
 ## Philosophy
 
 FlatCode is built on the belief that AI agent interfaces should:
 
 - **Put agents first**: The interface serves the agent, not the other way around
-- **Respect the UNIX philosophy**: Work seamlessly with existing terminal tools, multiplexers (tmux, screen), and shell workflows
-- **Stay out of the way**: Provide access to native terminal scrollback instead of managing its own buffer
+- **Stay out of the way**: Minimal chrome, maximum content visibility
+- **Respect terminal workflows**: Work with existing terminal tools, multiplexers (tmux, screen), and shell environments
 - **Be modular**: Allow swapping components (diff renderers, pickers, backends) based on user preference
 - **Work everywhere**: Be usable on mobile devices without sacrificing desktop experience
 - **Be backend-agnostic**: Support multiple LLM backends, not locked to a single provider
