@@ -1,23 +1,27 @@
 # FlatCode
 
-A lightweight, UNIX-philosophy-compliant TUI interface for LLM agents that prioritizes simplicity, accessibility, and integration with your existing terminal workflow.
+A lightweight, UNIX-philosophy-compliant TUI interface for LLM agents. FlatCode puts the agent first—not the backend.
 
 ## Philosophy
 
 FlatCode is built on the belief that AI agent interfaces should:
 
+- **Put agents first**: The interface serves the agent, not the other way around
 - **Respect the UNIX philosophy**: Work seamlessly with existing terminal tools, multiplexers (tmux, screen), and shell workflows
 - **Stay out of the way**: Provide access to native terminal scrollback instead of managing its own buffer
-- **Be modular**: Allow swapping components (diff renderers, pickers) based on user preference
+- **Be modular**: Allow swapping components (diff renderers, pickers, backends) based on user preference
 - **Work everywhere**: Be usable on mobile devices without sacrificing desktop experience
 - **Be backend-agnostic**: Support multiple LLM backends, not locked to a single provider
 
 ## Why FlatCode?
 
+### Agent-First Design
+Unlike tools that are built around a specific backend, FlatCode is built around the agent experience. The current OpenCode backend is just one implementation—swap it out for a native LLM provider, local model, or any other backend that speaks the agent protocol.
+
 ### Compared to OpenCode
 - **More screen real estate**: See more than 5 lines of actual content (no excessive chrome or wasted space)
 - **Better terminal integration**: Native scrollback access, works with your existing tmux/screen workflow
-- **No vendor lock-in**: Designed to work with different backends
+- **Backend independence**: Not tied to OpenCode's architecture or resource usage
 
 ### Compared to Claude Code
 - **No flickering**: Stable, predictable rendering without game-engine-style animations
@@ -57,19 +61,27 @@ Future: Support for custom picker implementations (fzf, skim, etc.)
 
 ## Architecture
 
-### Backend Independence
-FlatCode uses a provider pattern for LLM backends:
+### Agent-First, Backend-Agnostic
 
-**Current**: OpenCode server (opencode)
+FlatCode is designed around the agent experience, not any particular backend:
+
+**Current Backend**: OpenCode server
 - Provides session management, agent orchestration, tool execution
-- Note: Can be resource-intensive
+- Note: Can be resource-intensive; will be replaced
 
-**Future**: Native implementation
-- Direct LLM API integration
-- Lighter memory footprint
-- Same TUI interface
+**Planned Backends**:
+- **Native**: Direct LLM API integration (OpenAI, Anthropic, etc.)
+- **Local**: Ollama, llama.cpp, or other local model runners
+- **Custom**: Any backend implementing the agent protocol
 
-The TUI layer is designed to be completely independent of the backend provider.
+The TUI is completely decoupled from the backend. Swap providers without changing the interface.
+
+### Provider Pattern
+Backends implement the `AgentProvider` interface:
+- Session management
+- Event streaming (SSE)
+- Tool execution
+- Permission handling
 
 ### Event-Driven Design
 - SSE (Server-Sent Events) for real-time streaming
