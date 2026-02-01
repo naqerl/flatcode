@@ -692,7 +692,13 @@ func (p *Provider) ListCommands(ctx context.Context) ([]provider.CommandInfo, er
 	}
 
 	commands := make([]provider.CommandInfo, 0, len(*resp.JSON200))
+	slog.Debug("ListCommands: received commands from API", "count", len(*resp.JSON200))
 	for _, cmd := range *resp.JSON200 {
+		agentStr := ""
+		if cmd.Agent != nil {
+			agentStr = *cmd.Agent
+		}
+		slog.Debug("ListCommands: processing command", "name", cmd.Name, "agent", agentStr)
 		cmdInfo := provider.CommandInfo{
 			Name: cmd.Name,
 		}
@@ -703,6 +709,7 @@ func (p *Provider) ListCommands(ctx context.Context) ([]provider.CommandInfo, er
 		commands = append(commands, cmdInfo)
 	}
 
+	slog.Debug("ListCommands: returning commands", "count", len(commands))
 	return commands, nil
 }
 
