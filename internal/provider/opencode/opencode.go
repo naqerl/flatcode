@@ -1314,8 +1314,6 @@ func (p *Provider) handleMessagePartUpdated(properties map[string]any) (provider
 					MessageID: messageID,
 				},
 			}
-			// Small delay to ensure flushed content is processed before tool
-			time.Sleep(10 * time.Millisecond)
 		}
 
 		slog.Debug("message.part.updated: tool event", "tool", toolName, "agent", agentName, "order", 2)
