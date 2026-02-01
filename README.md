@@ -1,173 +1,152 @@
-# OpenCode Flat CLI Client
+# FlatCode
 
-A terminal CLI client for interacting with OpenCode AI coding assistant.
+A lightweight, UNIX-philosophy-compliant TUI interface for LLM agents that prioritizes simplicity, accessibility, and integration with your existing terminal workflow.
+
+## Philosophy
+
+FlatCode is built on the belief that AI agent interfaces should:
+
+- **Respect the UNIX philosophy**: Work seamlessly with existing terminal tools, multiplexers (tmux, screen), and shell workflows
+- **Stay out of the way**: Provide access to native terminal scrollback instead of managing its own buffer
+- **Be modular**: Allow swapping components (diff renderers, pickers) based on user preference
+- **Work everywhere**: Be usable on mobile devices without sacrificing desktop experience
+- **Be backend-agnostic**: Support multiple LLM backends, not locked to a single provider
+
+## Why FlatCode?
+
+### Compared to OpenCode
+- **More screen real estate**: See more than 5 lines of actual content (no excessive chrome or wasted space)
+- **Better terminal integration**: Native scrollback access, works with your existing tmux/screen workflow
+- **No vendor lock-in**: Designed to work with different backends
+
+### Compared to Claude Code
+- **No flickering**: Stable, predictable rendering without game-engine-style animations
+- **Lighter resource usage**: No heavy graphical overhead
+- **True terminal native**: Works with your shell history, copy/paste, and terminal features
 
 ## Features
 
-- **Session Management**: Automatically fetches and selects the most recently updated session
-- **Real-time Events**: Subscribes to OpenCode events and filters them to show only the active session
-- **Interactive Prompt**: Send messages to the active session via an always-visible bottom prompt
-- **Natural Scrolling**: All logs and events scroll naturally in the terminal (tmux-compatible)
+### Core Capabilities
+- **Session Management**: Create, switch, and manage multiple conversation sessions
+- **Agent Selection**: Choose from available agents for different tasks
+- **Model Selection**: Switch between LLM models on the fly
+- **Tool Integration**: Automatic tool calling (bash, file operations, edits, etc.)
+- **Permission System**: Granular control over tool execution
+- **Real-time Streaming**: See responses as they're generated
 
-## Prerequisites
+### Modular Components
 
-- Go 1.25.5 or later
-- OpenCode server running (default: `http://127.0.0.1:4096`)
+#### Diff Rendering
+Currently supports:
+- **Delta** (default): Syntax-highlighted diffs with git-style output
+- **Native**: Built-in Go diff implementation (no external dependencies)
 
-## Building
+Configure via `FLATCODE_DIFF_RENDERER` environment variable.
 
-```bash
-# Build the binary
-go build
+#### Pickers
+Currently uses:
+- **Bubble Tea native picker**: Lightweight, keyboard-driven selection interface
 
-# Or use make
-make fmt    # Format code
-make vet    # Lint code
-```
+Future: Support for custom picker implementations (fzf, skim, etc.)
 
-## Running
-
-```bash
-# Run directly
-go run .
-
-# Or run the compiled binary
-./opencode-flat
-
-# With custom configuration
-export OPENCODE_SERVER_PORT=8080
-export OPENCODE_VERBOSE_EVENTS=true
-./opencode-flat
-```
-
-## Configuration
-
-The CLI can be configured via environment variables:
-
-- `OPENCODE_SERVER_URL` - Server base URL (default: `http://127.0.0.1`)
-- `OPENCODE_SERVER_PORT` - Server port (default: `4096`)
-- `OPENCODE_EVENT_BUFFER` - Event channel buffer size (default: `100`)
-- `OPENCODE_VERBOSE_EVENTS` - Show all events including noise (default: `false`)
-- `OPENCODE_LOG_LEVEL` - Logging level (default: `info`)
-
-See `.env.example` for a template configuration file.
-
-## Usage
-
-1. **Startup**: The client connects to OpenCode and fetches sessions for the current directory
-2. **Session Selection**: The most recently updated session is automatically selected as active
-3. **Event Display**: Events from the active session are displayed as they arrive
-4. **Send Messages**: Type your message in the prompt and press Enter to send
-5. **Exit**: Press Ctrl+C to quit
+### Mobile-First Design
+- **Large touch targets**: Easy to tap on small screens
+- **Minimal chrome**: Maximum content visibility
+- **Keyboard shortcut friendly**: Ctrl+X for command palette, etc.
+- **Responsive layout**: Adapts to terminal size
 
 ## Architecture
 
-### Package Structure
+### Backend Independence
+FlatCode uses a provider pattern for LLM backends:
 
+**Current**: OpenCode server (opencode)
+- Provides session management, agent orchestration, tool execution
+- Note: Can be resource-intensive
+
+**Future**: Native implementation
+- Direct LLM API integration
+- Lighter memory footprint
+- Same TUI interface
+
+The TUI layer is designed to be completely independent of the backend provider.
+
+### Event-Driven Design
+- SSE (Server-Sent Events) for real-time streaming
+- Event types: messages, tool calls, permissions, questions, diffs
+- Non-blocking UI updates
+
+## Configuration
+
+Environment variables:
+- `FLATCODE_PROVIDER`: Backend provider (default: `opencode`)
+- `FLATCODE_DIFF_RENDERER`: Diff tool (`delta` or `native`)
+- `FLATCODE_SERVER_URL`: OpenCode server URL
+
+## Usage
+
+### Basic Interaction
 ```
-opencode-flat/
-├── main.go              # Application entry point and orchestration
-├── config/              # Environment-based configuration
-├── internal/            # Shared constants and internal utilities
-├── session/             # Session management and state coordination
-│   ├── state.go        # Thread-safe shared state
-│   └── manager.go      # Session selection and API operations
-├── events/              # Event handling and formatting
-│   ├── subscriber.go   # SSE stream subscription
-│   ├── parser.go       # Event parsing
-│   ├── formatter.go    # Event display formatting
-│   ├── helpers.go      # Utility functions
-│   └── types.go        # Event type constants
-├── terminal/            # Terminal I/O handling
-│   ├── cursor.go       # Cursor movement utilities
-│   ├── input.go        # Raw input reading
-│   └── display.go      # Display coordination
-└── client/              # Auto-generated API client
+Type your message and press Enter
+Ctrl+X - Open command palette
+Ctrl+C - Cancel current operation
+Ctrl+G - Stop current session
 ```
 
-### How It Works
-
-The application uses a concurrent event-driven architecture with four main goroutines:
-
-1. **Session Fetcher** (`session.ListAndSelectSession`):
-   - Fetches sessions from OpenCode API filtered by current directory
-   - Sorts by `Time.Updated` descending
-   - Sets the most recent session as active
-
-2. **Event Subscriber** (`events.Subscribe`):
-   - Connects to Server-Sent Events (SSE) stream
-   - Parses incoming events
-   - Forwards events to display coordinator
-
-3. **Input Reader** (`terminal.StartInputReader`):
-   - Reads raw terminal input
-   - Parses control sequences (Ctrl-A, arrows, etc.)
-   - Sends input actions to display coordinator
-
-4. **Display Coordinator** (`terminal.DisplayCoordinator`):
-   - Formats and displays events
-   - Handles input actions (text editing, cursor movement)
-   - Sends messages to OpenCode API
-   - Manages prompt line display
+### Commands
+- `/init` - Initialize new session
+- `/review` - Code review mode
+- `/commit` - Git commit helper
+- `/memory` - Memory management
+- Plus agent-specific commands
 
 ### Keyboard Shortcuts
-
-The terminal provides Bash-like readline functionality:
-
-- **Ctrl-A** - Move to beginning of line
-- **Ctrl-E** - Move to end of line
-- **Ctrl-W** - Delete word backward
-- **Ctrl-K** - Kill to end of line
-- **Ctrl-U** - Kill entire line
-- **Alt-F** - Forward one word
-- **Alt-B** - Backward one word
-- **Arrow Keys** - Move cursor left/right
-- **Backspace** - Delete character
-- **Enter** - Submit message
-- **Ctrl-C** - Exit
-
-### Event Types Handled
-
-- **Message Events**: `message.updated`, `message.part.updated` (streaming)
-- **Session Events**: `session.diff`, `session.updated`, etc.
-- **Permission Events**: `permission.asked`, `permission.replied`
-- **Info/Error Events**: Application status messages
-
-### Thread Safety
-
-- `session.SharedState` uses `sync.RWMutex` for safe concurrent access
-- Event channels provide safe communication between goroutines
-- All terminal output coordinated through single display goroutine
-
-## Troubleshooting
-
-### "could not open a new TTY"
-The client needs to run in a proper terminal. This error occurs when stdin is not a TTY.
-
-### "Failed to list sessions"
-Ensure the OpenCode server is running. Check server address with `OPENCODE_SERVER_URL` and `OPENCODE_SERVER_PORT`.
-
-### "No sessions found"
-The client filters sessions by the current working directory. Make sure you're in a directory with OpenCode sessions.
-
-### Events not appearing
-Set `OPENCODE_VERBOSE_EVENTS=true` to see all events. By default, noise events are filtered out.
+- Arrow keys / Vim keys - Navigate picker
+- Enter - Select item
+- Escape / Ctrl+C - Cancel
 
 ## Development
 
-### Regenerating the API Client
-
-If the OpenCode API changes:
-
-```bash
-# Update oapispec.json, then:
-make gen-client
+### Project Structure
+```
+internal/
+  app/          - Application lifecycle
+  config/       - Configuration management
+  provider/     - LLM backend abstraction
+    opencode/   - OpenCode implementation
+  ui/           - TUI components
+    diff/       - Diff renderers (delta, native)
+    picker/     - Selection interface
+    theme/      - Color schemes and styling
 ```
 
-This uses `oapi-codegen` to regenerate `client/client.go`.
+### Adding a New Diff Renderer
+1. Implement the `Renderer` interface in `internal/ui/diff/`
+2. Add factory case in `renderer.go`
+3. Set `FLATCODE_DIFF_RENDERER` to your renderer name
 
-### Dependencies
+### Adding a New Provider
+1. Implement `AgentProvider` interface
+2. Handle event types: messages, tools, permissions, etc.
+3. Register in provider factory
 
-- `github.com/charmbracelet/bubbletea` - TUI framework
-- `github.com/charmbracelet/bubbles/textinput` - Input component
-- `github.com/oapi-codegen/runtime` - OpenAPI client runtime
+## Roadmap
+
+- [ ] Native LLM provider (OpenAI, Anthropic, etc.)
+- [ ] Custom picker support (fzf integration)
+- [ ] Plugin system for custom tools
+- [ ] Session export/import
+- [ ] Multi-agent orchestration
+- [ ] Mobile-optimized layouts
+
+## License
+
+MIT
+
+## Contributing
+
+Contributions welcome! Focus areas:
+- Additional diff renderers
+- New provider implementations
+- Mobile UX improvements
+- Performance optimizations
